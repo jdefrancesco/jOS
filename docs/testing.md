@@ -22,7 +22,7 @@ targets need only a host C compiler, Python 3 and QEMU.
 | Test | Kind | What it covers |
 | ---- | ---- | -------------- |
 | [tests/test_fat16.c](../tests/test_fat16.c) | C on the host | `fat16.c`: mounting, lookups, reads at every offset and size, corrupt boot sectors and chains, disk errors |
-| [tests/test_ata.c](../tests/test_ata.c) | C on the host | `ata.c` against a simulated drive: IDENTIFY, batching, bounds, errors, hangs and resets |
+| [tests/test_ata.c](../tests/test_ata.c) | C on the host | `ata.c` against a simulated drive: IDENTIFY, reads and writes, batching, cache flushes, bounds, errors, hangs and resets |
 | [tests/test_exec_args.c](../tests/test_exec_args.c) | C on the host | `exec_args.c`: argument limits and the stack layout `main` sees |
 | [tests/test_mkimg.py](../tests/test_mkimg.py) | Python `unittest` | `tools/mkimg.py`: 8.3 names, CHS encoding, image layout and FAT16 sizing, rejected inputs |
 | [tests/test_e2e.py](../tests/test_e2e.py) | Python + QEMU | The whole system through the shell: boot, every program, process life cycle, exit statuses, low-memory and CPU-feature failures |
@@ -44,16 +44,20 @@ compiler can build them:
   It holds `HELLO.TXT`, `PATTERN.BIN` (3000 bytes the test can recompute)
   and an empty file.
 - **`ata.c`** needs only `io.h` and `print.h`. The test defines `in_byte`,
-  `out_byte`, `in_words` and `printk` itself, as a model of an ATA drive
-  that:
-  - keeps BSY/DRQ/ERR status;
+  `out_byte`, `in_words`, `out_words` and `printk` itself, as a model of an
+  ATA drive that:
+  - keeps BSY/DRQ/ERR status, and stays busy for a while after taking each
+    written sector;
   - ignores register writes while busy, as real drives do;
-  - handles IDENTIFY, READ SECTORS and software reset;
-  - can be configured as absent, ATAPI, spinning up, failing a sector,
-    hanging, or dead.
+  - handles IDENTIFY, READ SECTORS, WRITE SECTORS, FLUSH CACHE and software
+    reset;
+  - holds written sectors in a write cache until a flush;
+  - can be configured as absent, ATAPI, spinning up, failing a sector (a
+    read before its data, a write after it), failing a flush, hanging, or
+    dead.
 
   The test then checks what the driver did: commands issued, batch sizes,
-  resets, ignored writes and messages printed.
+  flushes, resets, ignored writes and messages printed.
 - **`exec_args.c`** is pure computation on buffers.
 
 ### The QEMU harness

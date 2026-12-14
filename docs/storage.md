@@ -55,12 +55,13 @@ The Makefile puts these files on the disk:
 
 ## ATA driver
 
-[ata.c](../ata.c) drives the primary ATA master with polled PIO. It has two
+[ata.c](../ata.c) drives the primary ATA master with polled PIO. It has three
 entry points, declared in [ata.h](../ata.h):
 
 ```c
 uint32_t ata_init(void);                                  // size in sectors, or 0 if no disk
 bool     ata_read(uint32_t lba, uint32_t count, void *buffer);
+bool     ata_write(uint32_t lba, uint32_t count, const void *buffer);
 ```
 
 ### Registers
@@ -75,9 +76,10 @@ bool     ata_read(uint32_t lba, uint32_t count, void *buffer);
 | `0x1f7` | status | command |
 | `0x3f6` | alternate status (no side effects) | device control: `nIEN` (0x02), `SRST` (0x04) |
 
-Port I/O goes through `in_byte`, `out_byte` and `in_words` (`rep insw`),
-declared in [io.h](../io.h) and implemented in
-[klib_asm.asm](../klib_asm.asm).
+Port I/O goes through `in_byte`, `out_byte`, `in_words` (`rep insw`) and
+`out_words` (a loop of single `outsw`, since some drives cannot take words
+back to back from `rep outsw`), declared in [io.h](../io.h) and implemented
+in [klib_asm.asm](../klib_asm.asm).
 
 ### Detecting the disk
 
@@ -113,8 +115,22 @@ software reset (`SRST` held, released, a recovery wait, then a wait for
 `BSY`), so the next command starts clean. Delays are counted in
 alternate-status reads, assuming each takes at least 100 ns.
 
+### Writing
+
+`ata_write()` checks the range and splits it into commands the same way,
+but sends WRITE SECTORS (`0x30`). For each sector it waits for `DRQ`,
+writes 256 words, then waits for `BSY` to clear: a drive reports a bad
+write only after it has taken the data, so this is where an error on that
+sector shows up, including the last one.
+
+After the last command it sends FLUSH CACHE (`0xe7`) and waits for it.
+Drives acknowledge a write once it is in their cache, so only after the
+flush is the data on the medium, and only then does `ata_write()` return
+true. Failures are handled as for reads: the message names the sector and
+the drive is reset. Sectors before the failing one may already be written.
+
 Not supported: the slave drive, the secondary bus, LBA48 (disks larger than
-128 GiB), DMA, drive interrupts, and writing.
+128 GiB), DMA and drive interrupts.
 
 ## FAT16 reader
 
@@ -211,6 +227,6 @@ A disk error and a missing file both come back to user programs as -1
 (except `readdir`, which reports disk errors separately). The `[ata] ...`
 console line shows what actually happened.
 
-Writing files is the next milestone. It needs `ata_write`, cluster
-allocation in the FAT, directory entry updates, and system calls to create,
-write and remove files.
+Writing files is the next milestone. The driver can write sectors
+(`ata_write`); still to come are cluster allocation in the FAT, directory
+entry updates, and system calls to create, write and remove files.

@@ -3,7 +3,8 @@
 // The fake drive implements the port I/O functions ata.c calls (io.h) and
 // models the parts of the ATA protocol the driver relies on: BSY/DRQ/ERR
 // status, register writes ignored while the drive is busy, IDENTIFY, READ
-// SECTORS (count 0 = 256), software reset, and injected faults.
+// and WRITE SECTORS (count 0 = 256), a write cache emptied by FLUSH CACHE,
+// software reset, and injected faults.
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -21,6 +22,7 @@
 #define NO_FAILURE UINT32_MAX
 #define MAX_COMMANDS 16
 #define SPIN_UP_READS 1000  // status reads a drive stays busy for
+#define COMMIT_READS 10     // busy after taking a sector or flushing: longer than the driver's 400 ns settle
 
 // Ports and bits, as the ATA spec defines them.
 #define PORT_DATA     0x1F0
@@ -41,6 +43,8 @@
 #define ERR_ABRT 0x04
 #define ERR_UNC  0x40
 #define CMD_READ 0x20
+#define CMD_WRITE 0x30
+#define CMD_FLUSH 0xE7
 #define CMD_IDENTIFY 0xEC
 #define DRIVE_LBA_MASTER 0xE0
 #define ATAPI_MID 0x14
@@ -65,19 +69,27 @@ static struct {
     bool present;
     bool atapi;             // IDENTIFY aborts with the packet signature
     uint32_t sectors;       // reported by IDENTIFY
-    uint32_t fail_lba;      // reading this sector fails with ERR
+    uint32_t fail_lba;      // this sector fails with ERR: a read before sending
+                            // its data, a write after taking it
     uint32_t busy_reads;    // status reads left before BSY clears
     bool hung;              // BSY until a software reset
     bool hang_on_read;      // a READ command hangs the drive
+    bool hang_on_write;     // a WRITE command hangs the drive
+    bool fail_flush;        // FLUSH CACHE fails with ERR
     bool dead;              // BSY forever, even after a reset
     // Registers and transfer state.
     uint8_t drive, count, lba_low, lba_mid, lba_high, control;
     uint8_t status, error;
     bool identify_ready;
+    bool writing;           // the transfer in progress is a WRITE
     uint32_t next_lba, left;
+    uint32_t cached_sectors; // written, but not yet flushed to the medium
     // Observations.
     uint32_t reads_issued;
-    uint32_t batch[MAX_COMMANDS];
+    uint32_t read_batch[MAX_COMMANDS];
+    uint32_t writes_issued;
+    uint32_t write_batch[MAX_COMMANDS];
+    uint32_t flushes;
     uint32_t resets;
     uint8_t error_seen;       // last error register value the driver read
     uint32_t ignored_writes;  // written while busy: lost on real hardware
@@ -121,44 +133,73 @@ static uint8_t read_status(void)
     return dev.status;
 }
 
+// End the transfer in progress with an error.
+static void fail_transfer(uint8_t error)
+{
+    dev.status = ST_DRDY | ST_ERR;
+    dev.error = error;
+    dev.left = 0;
+}
+
 // Status after a sector was transferred (or a command started).
 static void next_sector_status(void)
 {
     if (dev.left == 0) {
         dev.status = ST_DRDY;
-    } else if (dev.next_lba == dev.fail_lba) {
-        dev.status = ST_DRDY | ST_ERR;
-        dev.error = ERR_UNC;
-        dev.left = 0;
+    } else if (!dev.writing && dev.next_lba == dev.fail_lba) {
+        fail_transfer(ERR_UNC);
     } else {
         dev.status = ST_DRDY | ST_DRQ;
     }
 }
 
-static void start_read(void)
+static void record_command(uint32_t *issued, uint32_t *batches, uint32_t count)
+{
+    if (*issued < MAX_COMMANDS) {
+        batches[*issued] = count;
+    }
+    (*issued)++;
+}
+
+// READ or WRITE SECTORS.
+static void start_transfer(bool writing)
 {
     uint32_t count = dev.count == 0 ? 256 : dev.count;
 
-    if (dev.reads_issued < MAX_COMMANDS) {
-        dev.batch[dev.reads_issued] = count;
+    if (writing) {
+        record_command(&dev.writes_issued, dev.write_batch, count);
+    } else {
+        record_command(&dev.reads_issued, dev.read_batch, count);
     }
-    dev.reads_issued++;
+    dev.writing = writing;
     dev.next_lba = ((uint32_t)(dev.drive & 0x0F) << 24) | ((uint32_t)dev.lba_high << 16) |
                    ((uint32_t)dev.lba_mid << 8) | dev.lba_low;
     dev.left = count;
     dev.error = 0;
-    if (dev.hang_on_read) {
+    if (writing ? dev.hang_on_write : dev.hang_on_read) {
         dev.hung = true;
         return;
     }
     if ((dev.drive & DRIVE_LBA_MASTER) != DRIVE_LBA_MASTER ||
         (uint64_t)dev.next_lba + count > DISK_SECTORS) {
-        dev.status = ST_DRDY | ST_ERR;
-        dev.error = ERR_ABRT;
-        dev.left = 0;
+        fail_transfer(ERR_ABRT);
         return;
     }
     next_sector_status();
+}
+
+static void start_flush(void)
+{
+    dev.flushes++;
+    dev.error = 0;
+    if (dev.fail_flush) {
+        dev.status = ST_DRDY | ST_ERR;
+        dev.error = ERR_ABRT;
+        return;
+    }
+    dev.cached_sectors = 0;
+    dev.busy_reads = COMMIT_READS;
+    dev.status = ST_DRDY;
 }
 
 static void start_identify(void)
@@ -171,6 +212,7 @@ static void start_identify(void)
         return;
     }
     dev.identify_ready = true;
+    dev.writing = false;
     dev.status = ST_DRDY | ST_DRQ;
 }
 
@@ -180,6 +222,7 @@ static void software_reset(void)
     dev.hung = false;
     dev.busy_reads = 0;
     dev.identify_ready = false;
+    dev.writing = false;
     dev.left = 0;
     dev.error = 0;
     dev.status = ST_DRDY;
@@ -208,10 +251,14 @@ void out_byte(uint16_t port, uint8_t value)
     case PORT_LBA_MID:  dev.lba_mid = value; break;
     case PORT_LBA_HIGH: dev.lba_high = value; break;
     case PORT_STATUS:
-        if (value == CMD_READ) {
-            start_read();
+        if (value == CMD_READ || value == CMD_WRITE) {
+            start_transfer(value == CMD_WRITE);
+        } else if (value == CMD_FLUSH) {
+            start_flush();
         } else if (value == CMD_IDENTIFY) {
             start_identify();
+        } else {
+            dev.protocol_errors++;
         }
         break;
     default:
@@ -248,7 +295,7 @@ static void fill_identify(uint16_t *words)
 void in_words(uint16_t port, void *buffer, uint32_t count)
 {
     if (port != PORT_DATA || count != WORDS_PER_SECTOR || is_busy() ||
-        !(dev.status & ST_DRQ)) {
+        !(dev.status & ST_DRQ) || dev.writing) {
         dev.protocol_errors++;
         return;
     }
@@ -259,6 +306,29 @@ void in_words(uint16_t port, void *buffer, uint32_t count)
         return;
     }
     memcpy(buffer, disk_bytes + (uint64_t)dev.next_lba * SECTOR, SECTOR);
+    dev.next_lba++;
+    dev.left--;
+    next_sector_status();
+}
+
+// The drive takes a sector, then stays busy while it stores it in its cache.
+// A failure shows up after the data, as on real drives.
+void out_words(uint16_t port, const void *buffer, uint32_t count)
+{
+    uint32_t lba = dev.next_lba;
+
+    if (port != PORT_DATA || count != WORDS_PER_SECTOR || is_busy() ||
+        !(dev.status & ST_DRQ) || !dev.writing) {
+        dev.protocol_errors++;
+        return;
+    }
+    dev.busy_reads = COMMIT_READS;
+    if (lba == dev.fail_lba) {
+        fail_transfer(ERR_UNC);
+        return;
+    }
+    memcpy(disk_bytes + (uint64_t)lba * SECTOR, buffer, SECTOR);
+    dev.cached_sectors++;
     dev.next_lba++;
     dev.left--;
     next_sector_status();
@@ -345,7 +415,7 @@ static void test_large_reads_are_split_into_255_sector_commands(void)
     CHECK(ata_read(7, 600, buf));
     CHECK(sectors_match(buf, 7, 600));
     CHECK(dev.reads_issued == 3);
-    CHECK(dev.batch[0] == 255 && dev.batch[1] == 255 && dev.batch[2] == 90);
+    CHECK(dev.read_batch[0] == 255 && dev.read_batch[1] == 255 && dev.read_batch[2] == 90);
     CHECK(dev.protocol_errors == 0);
 }
 
@@ -432,6 +502,153 @@ static void test_a_dead_drive_fails_reads(void)
     CHECK(printk_calls == 2);      // not ready, then did not recover
 }
 
+// ---- writing --------------------------------------------------------------
+
+// Bytes that differ from what the fake disk starts with.
+static void fill_pattern(uint8_t *buf, size_t len, uint8_t seed)
+{
+    for (size_t i = 0; i < len; i++) {
+        buf[i] = (uint8_t)(seed + i * 13);
+    }
+}
+
+static void test_writes_reach_the_medium(void)
+{
+    uint8_t buf[3 * SECTOR];
+    uint8_t before[SECTOR], after[SECTOR];
+
+    attach_disk(DISK_SECTORS);
+    memcpy(before, disk_bytes + 19 * SECTOR, SECTOR);
+    memcpy(after, disk_bytes + 23 * SECTOR, SECTOR);
+    fill_pattern(buf, sizeof(buf), 1);
+
+    CHECK(ata_write(20, 3, buf));
+    CHECK(sectors_match(buf, 20, 3));
+    CHECK(memcmp(before, disk_bytes + 19 * SECTOR, SECTOR) == 0);  // neighbours untouched
+    CHECK(memcmp(after, disk_bytes + 23 * SECTOR, SECTOR) == 0);
+    CHECK(dev.writes_issued == 1 && dev.write_batch[0] == 3);
+    CHECK(dev.flushes == 1);
+    CHECK(dev.cached_sectors == 0);  // flushed, not only in the drive's cache
+    CHECK(dev.ignored_writes == 0);  // no command sent while the drive was busy
+    CHECK(dev.protocol_errors == 0);
+    CHECK(printk_calls == 0);
+}
+
+static void test_written_sectors_read_back(void)
+{
+    uint8_t out[2 * SECTOR], in[2 * SECTOR];
+
+    attach_disk(DISK_SECTORS);
+    fill_pattern(out, sizeof(out), 2);
+    CHECK(ata_write(DISK_SECTORS - 2, 2, out));  // the last two sectors
+    CHECK(ata_read(DISK_SECTORS - 2, 2, in));
+    CHECK(memcmp(in, out, sizeof(in)) == 0);
+    CHECK(dev.protocol_errors == 0);
+}
+
+static void test_large_writes_are_split_and_flushed_once(void)
+{
+    static uint8_t buf[600 * SECTOR];
+
+    attach_disk(DISK_SECTORS);
+    fill_pattern(buf, sizeof(buf), 3);
+    CHECK(ata_write(11, 600, buf));
+    CHECK(sectors_match(buf, 11, 600));
+    CHECK(dev.writes_issued == 3);
+    CHECK(dev.write_batch[0] == 255 && dev.write_batch[1] == 255 && dev.write_batch[2] == 90);
+    CHECK(dev.flushes == 1);
+    CHECK(dev.cached_sectors == 0);
+    CHECK(dev.ignored_writes == 0);
+    CHECK(dev.protocol_errors == 0);
+}
+
+static void test_writes_off_the_disk_are_refused(void)
+{
+    uint8_t buf[2 * SECTOR];
+
+    attach_disk(DISK_SECTORS);
+    fill_pattern(buf, sizeof(buf), 4);
+    CHECK(!ata_write(DISK_SECTORS, 1, buf));
+    CHECK(!ata_write(DISK_SECTORS - 1, 2, buf));
+    CHECK(!ata_write(10, UINT32_MAX, buf));  // lba + count would wrap
+    CHECK(dev.writes_issued == 0);
+    CHECK(dev.flushes == 0);
+    CHECK(printk_calls == 3);
+}
+
+static void test_writes_fail_without_a_drive(void)
+{
+    uint8_t buf[SECTOR];
+
+    reset_fake(DISK_SECTORS);
+    dev.present = false;
+    CHECK(ata_init() == 0);
+    fill_pattern(buf, sizeof(buf), 5);
+    CHECK(!ata_write(0, 1, buf));
+}
+
+static void test_a_write_error_is_reported_and_the_drive_reset(void)
+{
+    uint8_t buf[4 * SECTOR];
+
+    attach_disk(DISK_SECTORS);
+    fill_pattern(buf, sizeof(buf), 6);
+    dev.fail_lba = 32;
+    CHECK(!ata_write(30, 4, buf));
+    CHECK(printk_calls == 1);
+    CHECK(dev.error_seen == ERR_UNC);  // read before the reset clears it
+    CHECK(dev.resets == 1);
+    CHECK(dev.flushes == 0);           // a failed write is not reported as done
+
+    // The drive is usable again.
+    dev.fail_lba = NO_FAILURE;
+    CHECK(ata_write(30, 4, buf));
+    CHECK(sectors_match(buf, 30, 4));
+}
+
+static void test_an_error_on_the_last_sector_fails_the_write(void)
+{
+    uint8_t buf[2 * SECTOR];
+
+    attach_disk(DISK_SECTORS);
+    fill_pattern(buf, sizeof(buf), 7);
+    dev.fail_lba = 41;  // shows up only after the final sector's data
+    CHECK(!ata_write(40, 2, buf));
+    CHECK(printk_calls == 1);
+    CHECK(dev.resets == 1);
+    CHECK(dev.flushes == 0);
+}
+
+static void test_a_drive_that_hangs_mid_write_times_out_and_is_reset(void)
+{
+    uint8_t buf[SECTOR];
+
+    attach_disk(DISK_SECTORS);
+    fill_pattern(buf, sizeof(buf), 8);
+    dev.hang_on_write = true;
+    CHECK(!ata_write(3, 1, buf));
+    CHECK(printk_calls == 1);
+    CHECK(dev.resets == 1);
+
+    dev.hang_on_write = false;
+    CHECK(ata_write(3, 1, buf));
+    CHECK(sectors_match(buf, 3, 1));
+}
+
+static void test_a_failed_flush_fails_the_write(void)
+{
+    uint8_t buf[SECTOR];
+
+    attach_disk(DISK_SECTORS);
+    fill_pattern(buf, sizeof(buf), 9);
+    dev.fail_flush = true;
+    CHECK(!ata_write(50, 1, buf));
+    CHECK(dev.flushes == 1);
+    CHECK(printk_calls == 1);
+    CHECK(dev.error_seen == ERR_ABRT);
+    CHECK(dev.resets == 1);
+}
+
 int main(void)
 {
     for (size_t i = 0; i < sizeof(disk_bytes); i++) {
@@ -451,6 +668,15 @@ int main(void)
     test_a_busy_drive_is_reset_before_a_command();
     test_a_drive_left_with_data_pending_is_reset_first();
     test_a_dead_drive_fails_reads();
+    test_writes_reach_the_medium();
+    test_written_sectors_read_back();
+    test_large_writes_are_split_and_flushed_once();
+    test_writes_off_the_disk_are_refused();
+    test_writes_fail_without_a_drive();
+    test_a_write_error_is_reported_and_the_drive_reset();
+    test_an_error_on_the_last_sector_fails_the_write();
+    test_a_drive_that_hangs_mid_write_times_out_and_is_reset();
+    test_a_failed_flush_fails_the_write();
 
     printf("test_ata: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

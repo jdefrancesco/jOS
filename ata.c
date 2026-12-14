@@ -23,8 +23,10 @@
 #define CONTROL_NIEN 0x02    // no interrupts from the drive
 #define CONTROL_SRST 0x04    // software reset of the drives on the bus
 
-#define CMD_READ_SECTORS 0x20
-#define CMD_IDENTIFY     0xEC
+#define CMD_READ_SECTORS  0x20
+#define CMD_WRITE_SECTORS 0x30
+#define CMD_FLUSH_CACHE   0xE7
+#define CMD_IDENTIFY      0xEC
 
 #define DRIVE_MASTER_LBA 0xE0 // master, LBA addressing; low nibble = LBA 24-27
 #define LBA28_LIMIT (1u << 28)
@@ -150,30 +152,95 @@ uint32_t ata_init(void)
     return disk_sectors;
 }
 
+// True if the whole range is on the disk; otherwise says so and is false.
+static bool on_disk(const char *what, uint32_t lba, uint32_t count)
+{
+    if (lba < disk_sectors && count <= disk_sectors - lba) {
+        return true;
+    }
+    printk("[ata] %s of %u sectors at LBA %u is off the disk\n", what, (uint64_t)count,
+           (uint64_t)lba);
+    return false;
+}
+
+// Report a failed command with the drive's registers, then reset the drive so
+// the next command starts clean. Always false.
+static bool command_failed(const char *what, uint32_t lba, uint8_t status)
+{
+    printk("[ata] %s at LBA %u failed: status %x, error %x\n", what, (uint64_t)lba,
+           (uint64_t)status, (uint64_t)in_byte(ATA_ERROR));
+    (void)reset_drive();
+    return false;
+}
+
+// Wait until the drive is ready to transfer the sector at lba.
+static bool sector_ready(const char *what, uint32_t lba)
+{
+    uint8_t status;
+
+    settle();
+    if (!wait_drive(true, &status)) {
+        return command_failed(what, lba, status);
+    }
+    return true;
+}
+
+// Wait until the drive has finished with lba: stored a written sector, or
+// completed a command that moves no data.
+static bool sector_done(const char *what, uint32_t lba)
+{
+    uint8_t status;
+
+    settle();
+    if (!wait_drive(false, &status)) {
+        return command_failed(what, lba, status);
+    }
+    return true;
+}
+
+static uint32_t batch_size(uint32_t count)
+{
+    return count < MAX_SECTORS_PER_COMMAND ? count : MAX_SECTORS_PER_COMMAND;
+}
+
+// Send command (READ or WRITE SECTORS) for batch sectors from lba.
+static bool start_transfer(uint8_t command, uint32_t lba, uint32_t batch)
+{
+    if (!ready_for_command()) {
+        return false;
+    }
+    select_lba(lba, (uint8_t)batch);
+    out_byte(ATA_COMMAND, command);
+    return true;
+}
+
+// Have the drive move its write cache onto the medium. lba is only for the
+// message: the first sector of the write being flushed.
+static bool flush_cache(uint32_t lba)
+{
+    if (!ready_for_command()) {
+        return false;
+    }
+    select_lba(0, 0); // FLUSH CACHE takes no address; this selects the master
+    out_byte(ATA_COMMAND, CMD_FLUSH_CACHE);
+    return sector_done("cache flush for write", lba);
+}
+
 bool ata_read(uint32_t lba, uint32_t count, void *buffer)
 {
     uint8_t *out = buffer;
 
-    if (lba >= disk_sectors || count > disk_sectors - lba) {
-        printk("[ata] read of %u sectors at LBA %u is off the disk\n",
-               (uint64_t)count, (uint64_t)lba);
+    if (!on_disk("read", lba, count)) {
         return false;
     }
     while (count > 0) {
-        uint32_t batch = count < MAX_SECTORS_PER_COMMAND ? count : MAX_SECTORS_PER_COMMAND;
-        uint8_t status;
+        uint32_t batch = batch_size(count);
 
-        if (!ready_for_command()) {
+        if (!start_transfer(CMD_READ_SECTORS, lba, batch)) {
             return false;
         }
-        select_lba(lba, (uint8_t)batch);
-        out_byte(ATA_COMMAND, CMD_READ_SECTORS);
         for (uint32_t i = 0; i < batch; i++) {
-            settle();
-            if (!wait_drive(true, &status)) {
-                printk("[ata] read at LBA %u failed: status %x, error %x\n",
-                       (uint64_t)(lba + i), (uint64_t)status, (uint64_t)in_byte(ATA_ERROR));
-                (void)reset_drive(); // so the next command starts clean
+            if (!sector_ready("read", lba + i)) {
                 return false;
             }
             in_words(ATA_DATA, out, WORDS_PER_SECTOR);
@@ -183,4 +250,35 @@ bool ata_read(uint32_t lba, uint32_t count, void *buffer)
         count -= batch;
     }
     return true;
+}
+
+bool ata_write(uint32_t lba, uint32_t count, const void *buffer)
+{
+    const uint8_t *in = buffer;
+    const uint32_t first = lba;
+
+    if (!on_disk("write", lba, count)) {
+        return false;
+    }
+    while (count > 0) {
+        uint32_t batch = batch_size(count);
+
+        if (!start_transfer(CMD_WRITE_SECTORS, lba, batch)) {
+            return false;
+        }
+        for (uint32_t i = 0; i < batch; i++) {
+            if (!sector_ready("write", lba + i)) {
+                return false;
+            }
+            out_words(ATA_DATA, in, WORDS_PER_SECTOR);
+            in += ATA_SECTOR_SIZE;
+            // A write error shows up only after the drive has taken the data.
+            if (!sector_done("write", lba + i)) {
+                return false;
+            }
+        }
+        lba += batch;
+        count -= batch;
+    }
+    return flush_cache(first);
 }

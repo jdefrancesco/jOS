@@ -20,4 +20,11 @@ uint32_t ata_init(void);
 // or stops responding. Matches fat16_read_fn.
 bool ata_read(uint32_t lba, uint32_t count, void *buffer);
 
+// Write count sectors from buffer starting at lba, then flush the drive's
+// write cache, so the data is on the medium when this returns true. Returns
+// false, after printing why, if the range is off the disk or the drive
+// reports an error or stops responding. Sectors before the failing one may
+// already have been written.
+bool ata_write(uint32_t lba, uint32_t count, const void *buffer);
+
 #endif

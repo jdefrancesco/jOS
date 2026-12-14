@@ -7,6 +7,7 @@ global memcmp
 global out_byte
 global in_byte
 global in_words
+global out_words
 
 memset:
 	cld
@@ -68,4 +69,20 @@ in_words:
 	mov rdi, rsi
 	cld
 	rep insw
+	ret
+
+; void out_words(uint16_t port (rdi), const void *buffer (rsi), uint32_t count (edx))
+; Write count 16-bit words from buffer to port. A loop rather than rep outsw:
+; some ATA drives cannot take back-to-back words from rep outsw.
+out_words:
+	mov ecx, edx
+	mov rdx, rdi
+	cld
+	test ecx, ecx
+	jz .done
+.next:
+	outsw
+	dec ecx
+	jnz .next
+.done:
 	ret
