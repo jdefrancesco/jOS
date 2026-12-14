@@ -3,7 +3,25 @@
 
 #include "trap.h"
 
-typedef int (*SYSTEMCALL)(int64_t *argptr);
+// System call numbers (rax). Keep in sync with lib/syscall.asm.
+enum syscall_nr_t {
+    SYS_WRITE = 0,
+    SYS_SLEEP = 1,
+    SYS_EXIT = 2,
+    SYS_WAIT = 3,
+    SYS_KEYBOARD_READ = 4,
+    SYS_TOTAL_MEM = 5,
+    SYS_OPEN = 6,
+    SYS_READ = 7,
+    SYS_FSIZE = 8,
+    SYS_CLOSE = 9,
+    SYS_FORK = 10,
+    SYS_EXEC = 11,
+    SYS_READDIR = 12,
+    SYS_COUNT
+};
+
+typedef int64_t (*SYSTEMCALL)(int64_t *argptr);
 void init_system_call(void);
 void system_call(struct trap_frame_t *tf);
 

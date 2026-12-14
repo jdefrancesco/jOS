@@ -25,4 +25,7 @@ void memmove(void *dst, void *src, int size);
 void memcpy(void *dst, void *src, int size);
 int memcmp(void *s1, void *s2, int size);
 
+// Port I/O.
+void out_byte(uint16_t port, uint8_t value);
+
 #endif

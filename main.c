@@ -3,12 +3,21 @@
 #include "trap.h"
 #include "print.h"
 #include "debug.h"
+#include "klib.h"
 #include "memory.h"
 #include "process.h"
 #include "syscall.h"
+#include "file.h"
+
+// Provided by link.lds. The loader copies only the file contents of the
+// kernel, so .bss has to be cleared before anything relies on it.
+extern char bss_start;
+extern char bss_end;
 
 void kmain(void)
 {
+    memset(&bss_start, 0, (int)((uint64_t)&bss_end - (uint64_t)&bss_start));
+
     // Initialize IDT.
     init_idt();
     // Initialize early stage memory subsystem.
@@ -17,8 +26,10 @@ void kmain(void)
     init_kvm();
     // Initialize our system call interface.
     init_system_call();
-    
+    // Mount the FAT16 ramdisk the loader left in memory.
+    init_fs();
+    // Create the idle process (us) and load INIT from disk.
     init_process();
 
-    launch();
+    // Returning drops into the idle loop in kernel.asm.
 }

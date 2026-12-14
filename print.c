@@ -16,6 +16,10 @@
 // NOTE: AFTER we turn on memory manager, we need to use the Virtual Address of 0xb8000
 static struct screen_buffer screen_buffer = {(char *)P2V(0xb8000), 0, 0};
 
+// Everything written to the screen is mirrored to the debug console port,
+// so emulators can log it: QEMU with -debugcon, Bochs with port_e9_hack.
+#define DEBUGCON_PORT 0xe9
+
 #define DEC_DIGITS "0123456789"
 #define HEX_DIGITS "0123456789ABCDEF"
 
@@ -102,6 +106,8 @@ void write_screen(const char *buffer, size_t size, char color)
     int row = sb->row;
 
     for (size_t i = 0; i < size; i++) {
+        out_byte(DEBUGCON_PORT, (uint8_t)buffer[i]);
+
         if (buffer[i] == '\n') {
             column = 0;
             row++;
@@ -132,7 +138,7 @@ void write_screen(const char *buffer, size_t size, char color)
         }
 
         if (row >= 25) {
-            memcpy(sb->buff,sb->buff+LINE_SIZE,LINE_SIZE*24);
+            memmove(sb->buff,sb->buff+LINE_SIZE,LINE_SIZE*24);
             memset(sb->buff+LINE_SIZE*24,0,LINE_SIZE);
             row--;
         }

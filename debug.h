@@ -9,7 +9,7 @@
     }                                       \
 } while (0)                                 
 
-void error_check(char *file, uint64_t line);
+void error_check(char *file, uint64_t line) __attribute__((noreturn));
 
 //Regular text
 #define BLK "\e[0;30m"

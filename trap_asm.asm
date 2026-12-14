@@ -70,9 +70,9 @@ global eoi
 global read_isr
 global load_idt
 global load_cr3
+global read_cr3
 global trap_return
 global read_cr2
-global pstart
 global sysint
 global swap
 global in_byte
@@ -225,9 +225,9 @@ read_cr2:
 	mov rax, cr2 
 	ret 
 
-pstart:
-	mov rsp, rdi
-	jmp trap_return
+read_cr3:
+	mov rax, cr3
+	ret
 
 
 swap:

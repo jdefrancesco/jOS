@@ -4,12 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-// Memory map provided to us by BIOS/EFI. 
-struct e820_t {
-    uint64_t address;
-    uint64_t length;
-    uint32_t type;
-}__attribute__((packed));
+#include "bootinfo.h"
 
 // As some memory regions aren't available to us, we track
 // such info with this data structure.
@@ -57,6 +52,13 @@ typedef PD* PDPTR;
 // Kernel has 1GB VMA. This represents the end of that address space.
 #define MAX_ADDR 0xffff800040000000
 
+// Every user process owns one 2MB page at USER_BASE: its program image at the
+// bottom and its stack growing down from USER_END.
+#define USER_BASE 0x400000
+#define USER_END (USER_BASE + PAGE_SIZE)
+#define USER_STACK_SIZE (64 * 1024)
+#define USER_IMAGE_MAX (PAGE_SIZE - USER_STACK_SIZE)
+
 /* ******************************
  * Function Prototypes..
  * ******************************
@@ -70,9 +72,12 @@ void switch_vm(uint64_t map);
 void init_kvm(void);
 void free_pages(uint64_t map, uint64_t vstart, uint64_t vend);
 void load_cr3(uint64_t map);
-bool setup_uvm(uint64_t map, uint64_t start, int size);
+uint64_t read_cr3(void);
+void *setup_uvm(uint64_t map);
+bool copy_uvm(uint64_t dst_map, uint64_t src_map);
 uint64_t setup_kvm(void);
 void free_vm(uint64_t map);
 uint64_t get_total_mem(void);
+uint64_t get_ramdisk_size(void);
 
 #endif

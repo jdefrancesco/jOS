@@ -171,12 +171,20 @@ init_pic:
 		 ; size prefix to retf (0x48) which will let us work with 8 byte operand.
 
 kernel_entry:
+	; SS still holds the loader's selector (0x10), which is the user code
+	; segment in our GDT. A same-privilege iretq (an interrupt taken by the
+	; idle loop) would reload it and fault, so use the null selector.
+	xor ax, ax
+	mov ss, ax
 	mov rsp, 0xffff800000200000 ; This is our new kernel stack address. 
 	call kmain
 
-end:
+; kmain returns as the idle process (pid 0): sleep until the next interrupt.
+; The timer handler switches to a user process whenever one is ready.
+idle_loop:
+	sti
 	hlt
-	jmp end
+	jmp idle_loop
 
 
 ; Div by zero handler.

@@ -6,20 +6,30 @@
 #include "memory.h"
 #include "print.h"
 #include "debug.h"
+#include "file.h"
 
-extern struct tss_t tss; 
+// Ring 3 selectors (see the GDT in kernel.asm) and initial user RFLAGS.
+#define USER_CS (0x10 | 3)
+#define USER_SS (0x18 | 3)
+#define USER_RFLAGS 0x202 // Interrupt flag is set when we get to user mode.
+// Callee-saved registers swap() pops before it returns.
+#define SWAP_SAVED_REGS 6
+// The boot stack kmain runs on, which the idle process keeps using.
+#define BOOT_STACK_TOP 0xffff800000200000
+
+extern struct tss_t tss;
 static struct process_t process_table[NUM_PROC];
 static struct process_control_t pc;
 
-// PID of Inet. The God Process....
-static uint8_t kInitPid = 1;
+// Next PID to hand out; 0 is the idle process.
+static int next_pid = INIT_PID;
 
 static void set_tss(struct process_t *proc)
 {
-    tss.rsp0 = proc->stack + STACK_SIZE;    
+    tss.rsp0 = proc->stack + STACK_SIZE;
 }
 
-static struct process_t* find_unused_process(void) 
+static struct process_t* find_unused_process(void)
 {
     struct process_t *process = NULL;
 
@@ -33,81 +43,125 @@ static struct process_t* find_unused_process(void)
     return process;
 }
 
-static void set_process_entry(struct process_t *proc, uint64_t addr)
+static struct process_t *find_process(int pid)
 {
-    uint64_t stack_top;
-
-    proc->state = PROC_INIT;
-    proc->pid = kInitPid++;
-
-    // Allocate kernel stack
-    proc->stack = (uint64_t)kalloc();
-    ASSERT(proc->stack != 0);
-
-    memset((void*)proc->stack, 0, PAGE_SIZE);   
-    stack_top = proc->stack + STACK_SIZE; // Top of stack, grows downward.
-
-    proc->context = stack_top - sizeof(struct trap_frame_t) - 7*8;
-    // Add 48 to RSP
-    *(uint64_t *)(proc->context + 6*8) = (uint64_t) trap_return;
-
-    // Get base address of trap_frame
-    proc->tf = (struct trap_frame_t*)(stack_top - sizeof(struct trap_frame_t)); 
-    
-    proc->tf->cs = 0x10|3;
-    proc->tf->rip = 0x400000;
-    proc->tf->ss = 0x18|3;
-    proc->tf->rsp = 0x400000 + PAGE_SIZE;
-    // Int flag is set when get to user mode.
-    proc->tf->rflags = 0x202;
-    
-    // New kvm for this process.
-    proc->page_map = setup_kvm();
-    ASSERT(proc->page_map != 0);
-    // Going to load our user.bin main.
-    ASSERT(setup_uvm(proc->page_map, P2V(addr), 5120));
-    proc->state = PROC_READY;
-    
-}
-
-static struct process_control_t * get_pc(void)
-{
-    return &pc;
-}
-
-
-
-// wait function is our reaper... Waiting for processes to exit and
-// clean up.
-void wait(void)
-{
-
-    struct process_t *process;
-    struct process_control_t *process_control;
-    struct head_list_t *list;
-
-    process_control = get_pc();
-    list = &process_control->kill_list;
-
-    while (1) {
-        if (!is_list_empty(list)) {
-            process = (struct process_t *) remove_list_head(list);
-            ASSERT((process->state) == PROC_KILLED);
-            // Tear down the VMA for process.
-            kfree(process->stack);
-            free_vm(process->page_map);
-            memset(process, 0, sizeof(struct process_t));
-        } else {
-            sleep(1);
+    for (int i = 0; i < NUM_PROC; i++) {
+        if (process_table[i].state != PROC_UNUSED && process_table[i].pid == pid) {
+            return &process_table[i];
         }
     }
-
+    return NULL;
 }
 
-
-static void switch_process(struct process_t *prev, struct process_t *current) 
+struct process_t *current_process(void)
 {
-    
+    return pc.curr_process;
+}
+
+// A trap frame that enters a fresh program at USER_BASE with an empty stack.
+static void init_user_frame(struct trap_frame_t *tf)
+{
+    memset(tf, 0, sizeof(struct trap_frame_t));
+    tf->cs = USER_CS;
+    tf->rip = USER_BASE;
+    tf->ss = USER_SS;
+    tf->rsp = USER_END;
+    tf->rflags = USER_RFLAGS;
+}
+
+// Return a process slot and everything it owns to the free pools.
+static void release_process(struct process_t *proc)
+{
+    if (proc->stack != 0) {
+        kfree(proc->stack);
+    }
+    if (proc->page_map != 0) {
+        free_vm(proc->page_map);
+    }
+    memset(proc, 0, sizeof(struct process_t));
+}
+
+// Allocate a process with a kernel stack primed to "return" to user mode
+// through trap_return, and its own copy of the kernel page tables. The
+// caller still has to give it user memory.
+static struct process_t *alloc_new_process(int parent)
+{
+    struct process_t *proc = find_unused_process();
+    uint64_t stack_top;
+
+    if (proc == NULL) {
+        return NULL;
+    }
+
+    proc->state = PROC_INIT;
+    proc->pid = next_pid++;
+    proc->parent = parent;
+    proc->stack = (uint64_t)kalloc();
+    if (proc->stack == 0) {
+        release_process(proc);
+        return NULL;
+    }
+    proc->page_map = setup_kvm();
+    if (proc->page_map == 0) {
+        release_process(proc);
+        return NULL;
+    }
+
+    memset((void*)proc->stack, 0, STACK_SIZE);
+    stack_top = proc->stack + STACK_SIZE; // Top of stack, grows downward.
+
+    // Get base address of trap_frame
+    proc->tf = (struct trap_frame_t*)(stack_top - sizeof(struct trap_frame_t));
+    init_user_frame(proc->tf);
+
+    // swap() pops SWAP_SAVED_REGS registers and then returns to trap_return.
+    proc->context = (uint64_t)proc->tf - (SWAP_SAVED_REGS + 1) * 8;
+    *(uint64_t *)(proc->context + SWAP_SAVED_REGS * 8) = (uint64_t) trap_return;
+
+    return proc;
+}
+
+// The idle process is kmain itself: it runs whenever nothing else is ready.
+static void init_idle_process(void)
+{
+    struct process_t *idle = find_unused_process();
+
+    ASSERT(idle == &process_table[0]);
+    idle->pid = IDLE_PID;
+    idle->parent = NO_PARENT;
+    idle->state = PROC_RUNNING;
+    idle->page_map = P2V(read_cr3());
+    idle->stack = BOOT_STACK_TOP - STACK_SIZE;
+    pc.curr_process = idle;
+}
+
+// PID 1 is loaded from the boot disk.
+static void init_user_process(void)
+{
+    struct process_t *proc = alloc_new_process(NO_PARENT);
+    void *image;
+
+    ASSERT(proc != NULL);
+    image = setup_uvm(proc->page_map);
+    ASSERT(image != NULL);
+
+    if (file_load(INIT_PATH, image, USER_IMAGE_MAX) <= 0) {
+        printk("[FATAL] Cannot load %s from the boot disk\n", INIT_PATH);
+        ASSERT(0);
+    }
+
+    proc->state = PROC_READY;
+    append_list_tail(&pc.ready_list, (struct list_t *)proc);
+}
+
+void init_process(void)
+{
+    init_idle_process();
+    init_user_process();
+}
+
+static void switch_process(struct process_t *prev, struct process_t *current)
+{
     set_tss(current);
     switch_vm(current->page_map);
     // Will change kernel stack for corresponding process.
@@ -115,132 +169,185 @@ static void switch_process(struct process_t *prev, struct process_t *current)
     swap(&prev->context, current->context);
 }
 
-static void schedule(void) 
+static void schedule(void)
 {
-    struct process_t *prev_proc;
+    struct process_t *prev_proc = pc.curr_process;
     struct process_t *current_proc;
-    struct process_control_t *process_control;
-    struct head_list_t *list;
 
-    process_control = get_pc();
-    prev_proc = process_control->curr_process;
-    list = &process_control->ready_list;
-    ASSERT(!is_list_empty(list));
-    
-    // process_t is set to running.  
-    current_proc = (struct process_t*)remove_list_head(list);
-    current_proc->state = PROC_RUNNING;   
-    process_control->curr_process = current_proc;
-
-    switch_process(prev_proc, current_proc);   
-}
-
-void init_process(void)
-{  
-
-    struct process_control_t *process_control;
-    struct process_t *process;
-    struct head_list_t *list;
-    uint64_t addr[] = {0x20000, 0x30000, 0x40000};
-    
-    process_control = get_pc();
-    list = &process_control->ready_list;
-    printk("%x\n", process_control);
-
-    for (size_t i = 0; i < 3; i++) {
-        process = find_unused_process();
-        set_process_entry(process, addr[i]);
-        append_list_tail(list, (struct list_t *)process);
+    if (is_list_empty(&pc.ready_list)) {
+        // Nothing is ready: fall back to idle (which never sleeps itself).
+        ASSERT(prev_proc->pid != IDLE_PID);
+        current_proc = &process_table[0];
+    } else {
+        current_proc = (struct process_t*)remove_list_head(&pc.ready_list);
     }
+
+    current_proc->state = PROC_RUNNING;
+    pc.curr_process = current_proc;
+
+    switch_process(prev_proc, current_proc);
 }
 
-void launch(void)
+void yield(void)
 {
-    struct process_control_t *process_control;
-    struct process_t *process;
+    struct process_t *process = pc.curr_process;
 
-    // Set our new process to run.
-    process_control = get_pc();
-    process = (struct process_t *) remove_list_head(&process_control->ready_list);
-    process->state = PROC_RUNNING;
-    process_control->curr_process = process;
-
-    set_tss(process);
-    switch_vm(process->page_map);
-    // Go to ring3
-    pstart(process->tf);
-}
-
-void yield(void) 
-{
-    struct process_control_t *proc_control;
-    struct process_t *process;
-    struct head_list_t *list;
-
-    // get_pc returns address of pc var.
-    proc_control = get_pc();
-    list = &proc_control->ready_list;
-
-    // If list is empty we have no more procs to run.
-    if (is_list_empty(list)) {
+    // If list is empty there is nothing else to run.
+    if (is_list_empty(&pc.ready_list)) {
         return;
     }
 
-    process = proc_control->curr_process;
     process->state = PROC_READY;
-    append_list_tail(list, (struct list_t *)process);
+    // Idle is never queued; schedule() picks it when nothing else is ready.
+    if (process->pid != IDLE_PID) {
+        append_list_tail(&pc.ready_list, (struct list_t *)process);
+    }
     schedule();
 }
 
 
 void sleep(int wait)
 {
-    struct process_control_t *process_control;
-    struct process_t *process;
-    
-    process_control = get_pc();
-    process = process_control->curr_process;
+    struct process_t *process = pc.curr_process;
+
     process->state = PROC_SLEEP;
     process->wait = wait;
 
-    append_list_tail(&process_control->wait_list, (struct list_t*)process);
+    append_list_tail(&pc.wait_list, (struct list_t*)process);
     schedule();
 }
 
 void wake_up(int wait)
 {
-    struct process_control_t *process_control;
-    struct process_t *process;
-    struct head_list_t *ready_list;
-    struct head_list_t *wait_list;
+    struct process_t *process = (struct process_t*)remove_list(&pc.wait_list, wait);
 
-    process_control = get_pc();
-    ready_list = &process_control->ready_list;
-    wait_list = &process_control->wait_list;
-    process = (struct process_t*)remove_list(wait_list, wait);
-
-    while (process != NULL) {       
+    while (process != NULL) {
         process->state = PROC_READY;
-        append_list_tail(ready_list, (struct list_t*)process);
-        process = (struct process_t*)remove_list(wait_list, wait);
+        append_list_tail(&pc.ready_list, (struct list_t*)process);
+        process = (struct process_t*)remove_list(&pc.wait_list, wait);
     }
 }
 
-void exit(void) 
+// Free an exited process. Only safe once it has switched away for good,
+// i.e. for any process on the kill list other than the current one.
+static void reap(struct process_t *zombie)
 {
-    struct process_control_t *proc_control = NULL;
-    struct process_t *process = NULL;
-    struct head_list_t *list = NULL;
+    struct list_t *node = remove_list(&pc.kill_list, zombie->pid);
 
-    proc_control = get_pc();
-    process = proc_control->curr_process;
+    ASSERT(node == (struct list_t *)zombie && zombie->state == PROC_KILLED);
+    release_process(zombie);
+}
+
+// Nobody can wait for the children of an exiting process any more.
+static void orphan_children(int pid)
+{
+    for (int i = 0; i < NUM_PROC; i++) {
+        if (process_table[i].state != PROC_UNUSED && process_table[i].parent == pid) {
+            process_table[i].parent = NO_PARENT;
+        }
+    }
+}
+
+// Free exited orphans, which have no parent left to wait() for them.
+static void reap_orphans(void)
+{
+    for (int i = 0; i < NUM_PROC; i++) {
+        if (process_table[i].state == PROC_KILLED && process_table[i].parent == NO_PARENT) {
+            reap(&process_table[i]);
+        }
+    }
+}
+
+void exit(void)
+{
+    struct process_t *process = pc.curr_process;
+
+    if (process->pid == INIT_PID) {
+        printk("[FATAL] init exited\n");
+        ASSERT(0);
+    }
+
+    file_close_all(process);
+    orphan_children(process->pid);
+    // We are not KILLED yet, so this never frees the stack we run on.
+    reap_orphans();
     process->state = PROC_KILLED;
+    // Reapers find us on the kill list by PID.
+    process->wait = process->pid;
+    append_list_tail(&pc.kill_list, (struct list_t *)process);
 
-    list = &proc_control->kill_list;
-    append_list_tail(list, (struct list_t *)process);
-
-    // Wakeup process with PID 1 (inet)
-    wake_up(1);
-    // Invoke scheduler...
+    wake_up(WAIT_EXIT);
     schedule();
+}
+
+// Wait for child process pid to exit and free its resources. Returns pid,
+// or -1 if pid is not a child of the caller.
+int wait(int pid)
+{
+    struct process_t *self = pc.curr_process;
+
+    while (1) {
+        struct process_t *child = find_process(pid);
+
+        if (child == NULL || child->parent != self->pid) {
+            return -1;
+        }
+        if (child->state == PROC_KILLED) {
+            reap(child);
+            return pid;
+        }
+        sleep(WAIT_EXIT);
+    }
+}
+
+// Duplicate the current process. The child resumes from the same system
+// call with a return value of 0; the parent gets the child's PID.
+int fork(void)
+{
+    struct process_t *parent = pc.curr_process;
+    struct process_t *child;
+
+    // Make room: exited orphans are only freed lazily.
+    reap_orphans();
+    child = alloc_new_process(parent->pid);
+
+    if (child == NULL) {
+        return -1;
+    }
+    if (!copy_uvm(child->page_map, parent->page_map)) {
+        release_process(child);
+        return -1;
+    }
+
+    file_dup_all(child, parent);
+    memcpy(child->tf, parent->tf, sizeof(struct trap_frame_t));
+    child->tf->rax = 0;
+    child->state = PROC_READY;
+    append_list_tail(&pc.ready_list, (struct list_t *)child);
+
+    return child->pid;
+}
+
+// Replace the current program with the file at path (already copied into
+// kernel memory). Returns -1, leaving the caller untouched, if the file
+// does not exist or cannot fit; on success the process starts over at
+// USER_BASE when the system call returns.
+int exec(const char *path)
+{
+    struct process_t *process = pc.curr_process;
+    int64_t size = file_stat_size(path);
+
+    if (size <= 0 || size > USER_IMAGE_MAX) {
+        return -1;
+    }
+
+    // The old image is gone from here on; a failed load can only exit.
+    memset((void *)USER_BASE, 0, PAGE_SIZE);
+    if (file_load(path, (void *)USER_BASE, USER_IMAGE_MAX) != size) {
+        printk("[exec] %s is corrupt\n", path);
+        exit();
+    }
+
+    init_user_frame(process->tf);
+    return 0;
 }

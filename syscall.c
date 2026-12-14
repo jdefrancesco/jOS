@@ -1,26 +1,67 @@
 #include <stdint.h>
 #include <stddef.h>
+#include <stdbool.h>
 
 #include "syscall.h"
 #include "print.h"
-#include "debug.h"
 #include "process.h"
 #include "keyboard.h"
 #include "memory.h"
+#include "file.h"
 
-static SYSTEMCALL system_calls[10];
+// User programs call int 0x80 with rax = syscall number, rdi = argument
+// count and rsi = pointer to an array of 64-bit arguments on their stack.
+// Everything coming from user space is validated before use. Arguments
+// declared narrower than 64 bits in lib.h have undefined upper bits, so
+// handlers truncate them to the declared type first.
 
-static int
-sys_write(int64_t *argptr)
+#define PATH_MAX_LEN 64
+#define USER_TEXT_COLOR 0xe
+
+struct syscall_entry_t {
+    SYSTEMCALL handler;
+    int64_t arg_count;
+};
+
+static struct syscall_entry_t system_calls[SYS_COUNT];
+
+// True if [addr, addr + size) lies inside the caller's user page.
+static bool is_user_range(uint64_t addr, uint64_t size)
 {
-    write_screen((char *)argptr[0], (int)argptr[1], 0xe);
-    return (int)argptr[1];
+    return addr >= USER_BASE && size <= USER_END - USER_BASE && addr <= USER_END - size;
 }
 
-static int 
+// Copy a NUL-terminated user string into dst (max bytes, including NUL).
+static bool copy_user_string(char *dst, uint64_t src, size_t max)
+{
+    for (size_t i = 0; i < max; i++) {
+        if (!is_user_range(src + i, 1)) {
+            return false;
+        }
+        dst[i] = *(const char *)(src + i);
+        if (dst[i] == '\0') {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int64_t
+sys_write(int64_t *argptr)
+{
+    int64_t size = argptr[1];
+
+    if (size < 0 || !is_user_range((uint64_t)argptr[0], (uint64_t)size)) {
+        return -1;
+    }
+    write_screen((char *)argptr[0], (size_t)size, USER_TEXT_COLOR);
+    return size;
+}
+
+static int64_t
 sys_sleep(int64_t* argptr)
 {
-    uint64_t old_ticks; 
+    uint64_t old_ticks;
     uint64_t ticks;
     uint64_t sleep_ticks = argptr[0];
 
@@ -28,13 +69,13 @@ sys_sleep(int64_t* argptr)
     old_ticks = ticks;
 
     while (ticks - old_ticks < sleep_ticks) {
-       sleep(-1);
+       sleep(WAIT_TIMER);
        ticks = get_ticks();
     }
     return 0;
 }
 
-static int 
+static int64_t
 sys_exit(int64_t *argptr)
 {
     (void)argptr;
@@ -42,49 +83,124 @@ sys_exit(int64_t *argptr)
     return 0;
 }
 
-static int 
+static int64_t
 sys_wait(int64_t *argptr)
 {
-    (void)argptr;
-    wait();
-    return 0;   
+    return wait((int)argptr[0]);
 }
 
-static int 
-sys_keyboard_read(int64_t *argptr) 
+static int64_t
+sys_keyboard_read(int64_t *argptr)
 {
     (void)argptr;
-    return read_key_buffer();
+    return (unsigned char)read_key_buffer();
 }
 
-static int sys_get_total_mem(int64_t *argptr)
+static int64_t sys_get_total_mem(int64_t *argptr)
 {
     (void) argptr;
     return get_total_mem();
 }
 
+static int64_t sys_open(int64_t *argptr)
+{
+    char path[PATH_MAX_LEN];
+
+    if (!copy_user_string(path, (uint64_t)argptr[0], sizeof(path))) {
+        return -1;
+    }
+    return file_open(current_process(), path);
+}
+
+static int64_t sys_read(int64_t *argptr)
+{
+    uint32_t size = (uint32_t)argptr[2];
+
+    if (!is_user_range((uint64_t)argptr[1], size)) {
+        return -1;
+    }
+    return file_read(current_process(), (int)argptr[0], (void *)argptr[1], size);
+}
+
+static int64_t sys_fsize(int64_t *argptr)
+{
+    return file_size(current_process(), (int)argptr[0]);
+}
+
+static int64_t sys_close(int64_t *argptr)
+{
+    return file_close(current_process(), (int)argptr[0]);
+}
+
+static int64_t sys_fork(int64_t *argptr)
+{
+    (void)argptr;
+    return fork();
+}
+
+static int64_t sys_exec(int64_t *argptr)
+{
+    // exec() wipes user memory, so take the path out of it first.
+    char path[PATH_MAX_LEN];
+
+    if (!copy_user_string(path, (uint64_t)argptr[0], sizeof(path))) {
+        return -1;
+    }
+    return exec(path);
+}
+
+static int64_t sys_readdir(int64_t *argptr)
+{
+    int cursor = (int)argptr[0];
+
+    if (cursor < 0 || !is_user_range((uint64_t)argptr[1], sizeof(struct dirent_t))) {
+        return -1;
+    }
+    return file_readdir((uint32_t)cursor, (struct dirent_t *)argptr[1]);
+}
+
+static void register_call(enum syscall_nr_t nr, SYSTEMCALL handler, int64_t arg_count)
+{
+    system_calls[nr].handler = handler;
+    system_calls[nr].arg_count = arg_count;
+}
+
 void init_system_call(void)
 {
-    system_calls[0] = sys_write;
-    system_calls[1] = sys_sleep;
-    system_calls[2] = sys_exit;
-    system_calls[3] = sys_wait;
-    system_calls[4] = sys_keyboard_read;
-    system_calls[5] = sys_get_total_mem;
+    register_call(SYS_WRITE, sys_write, 2);
+    register_call(SYS_SLEEP, sys_sleep, 1);
+    register_call(SYS_EXIT, sys_exit, 0);
+    register_call(SYS_WAIT, sys_wait, 1);
+    register_call(SYS_KEYBOARD_READ, sys_keyboard_read, 0);
+    register_call(SYS_TOTAL_MEM, sys_get_total_mem, 0);
+    register_call(SYS_OPEN, sys_open, 1);
+    register_call(SYS_READ, sys_read, 3);
+    register_call(SYS_FSIZE, sys_fsize, 1);
+    register_call(SYS_CLOSE, sys_close, 1);
+    register_call(SYS_FORK, sys_fork, 0);
+    register_call(SYS_EXEC, sys_exec, 1);
+    register_call(SYS_READDIR, sys_readdir, 2);
 }
 
 void system_call(struct trap_frame_t *tf)
 {
     int64_t i = tf->rax;
     int64_t param_count = tf->rdi;
-    int64_t *argptr = (int64_t *)tf->rsi;
+    uint64_t argptr = (uint64_t)tf->rsi;
+    const struct syscall_entry_t *call;
 
     // rax holds syscall we look up in table.
-    if ((param_count < 0) || (i > 5) || (i < 0)) {
+    if (i < 0 || i >= SYS_COUNT || system_calls[i].handler == NULL) {
         tf->rax = -1;
         return;
     }
 
-    ASSERT(system_calls[i] != NULL);
-    tf->rax = system_calls[i](argptr);
+    call = &system_calls[i];
+    if (param_count != call->arg_count ||
+        (param_count > 0 && !is_user_range(argptr, (uint64_t)param_count * sizeof(int64_t)))) {
+        tf->rax = -1;
+        return;
+    }
+
+    tf->rax = call->handler((int64_t *)argptr);
 }

@@ -27,12 +27,18 @@
 static void free_region(uint64_t v, uint64_t e);
 static PD find_pdpt_entry(uint64_t map, uint64_t v, int alloc, uint32_t attribute);
 
-static struct free_mem_region_t free_mem_region[50];
+static struct free_mem_region_t free_mem_region[E820_MAX_ENTRIES];
 static struct page_t free_memory;
 static uint64_t memory_end;
 
 // Store total size of memory available in system.
 static uint64_t total_mem;
+
+// The loader copied the boot disk here (kernel virtual addresses). These
+// pages hold the file system, so they are never handed out by kalloc().
+static uint64_t ramdisk_vstart;
+static uint64_t ramdisk_vend; // rounded up to a whole page
+static uint64_t ramdisk_size; // bytes the loader copied
 
 extern char end;
 
@@ -40,15 +46,20 @@ extern char end;
 // We will break up kernel into 2MB phys pages.
 void init_memory(void)
 {
-    int32_t count  = *(int32_t *)0x9000;
-    struct e820_t *mem_map =  (struct e820_t *)0x9008;
+    const struct boot_info_t *info = (const struct boot_info_t *)P2V(BOOT_INFO_ADDR);
+    uint32_t count = info->e820_count;
+    const struct e820_t *mem_map = info->e820;
     // Store count of free memory regions.
     int free_region_count = 0;
 
     // Make sure number of memory regions is less than fifty.
-    ASSERT(count <= 50);
+    ASSERT(count <= E820_MAX_ENTRIES);
 
-    for (int32_t i = 0; i < count; i++) {
+    ramdisk_size = (uint64_t)info->ramdisk_sectors * SECTOR_SIZE;
+    ramdisk_vstart = P2V(RAMDISK_BASE);
+    ramdisk_vend = P2V(PA_UP(RAMDISK_BASE + ramdisk_size));
+
+    for (uint32_t i = 0; i < count; i++) {
         if (mem_map[i].type == 1) {
             free_mem_region[free_region_count].address = mem_map[i].address;
             free_mem_region[free_region_count].length = mem_map[i].length;
@@ -73,8 +84,11 @@ void init_memory(void)
     }
 
     printk("Total memory = %uMB\n", total_mem/1024/1024);
-    // end variable from our linker script.
-    memory_end = (uint64_t) free_memory.next+PAGE_SIZE;
+    // The kernel maps everything up to memory_end, so make sure that
+    // includes the ramdisk even if it sits above the last free page.
+    if (ramdisk_vend > memory_end) {
+        memory_end = ramdisk_vend;
+    }
     printk("Memory end = %x\n", memory_end);
 
 }
@@ -84,12 +98,25 @@ uint64_t get_total_mem(void)
     return total_mem / 1024 / 1024;
 }
 
-// free_region frees a previously allocated memory region.
+uint64_t get_ramdisk_size(void)
+{
+    return ramdisk_size;
+}
+
+static bool overlaps_ramdisk(uint64_t page)
+{
+    return page < ramdisk_vend && page + PAGE_SIZE > ramdisk_vstart;
+}
+
+// free_region adds the whole 2MB pages of a usable region to the free list.
 static void free_region(uint64_t v, uint64_t e)
 {
     for (uint64_t start = PA_UP(v); start+PAGE_SIZE <= e; start += PAGE_SIZE) {
-        if (start+PAGE_SIZE <= MAX_ADDR) {
+        if (start+PAGE_SIZE <= MAX_ADDR && !overlaps_ramdisk(start)) {
             kfree(start);
+            if (start + PAGE_SIZE > memory_end) {
+                memory_end = start + PAGE_SIZE;
+            }
         }
     }
 }
@@ -271,24 +298,54 @@ void init_kvm(void)
     printk("Memory Manager initialized...\n");
 }
 
-// Build user VM space.
-bool setup_uvm(uint64_t map, uint64_t start, int size)
+// Build user VM space: map one zeroed 2MB page at USER_BASE.
+// Returns the page's kernel address so the caller can load a program
+// into it, or NULL. On failure the caller still owns (and frees) map.
+void *setup_uvm(uint64_t map)
 {
-    bool status = false;
     void *page = kalloc();
 
-    if (page != NULL) {
-        memset(page, 0x00, PAGE_SIZE);
-        // For now each process gets one 2MB page.
-        status = map_pages(map, 0x400000, 0x400000+PAGE_SIZE, V2P(page), PTE_P|PTE_W|PTE_U);
-        if (status == true) {
-            memcpy(page, (void* )start, size);
-        } else {
-            kfree((uint64_t)page);
-            free_vm(map);
-        }
+    if (page == NULL) {
+        return NULL;
     }
-    return status;
+
+    memset(page, 0x00, PAGE_SIZE);
+    if (!map_pages(map, USER_BASE, USER_END, V2P(page), PTE_P|PTE_W|PTE_U)) {
+        kfree((uint64_t)page);
+        return NULL;
+    }
+    return page;
+}
+
+// Kernel address of the user page mapped at USER_BASE in map, or NULL.
+static void *user_page(uint64_t map)
+{
+    PD pd = find_pdpt_entry(map, USER_BASE, 0, 0);
+    unsigned int index = (USER_BASE >> 21) & 0x1FF;
+
+    if (pd == NULL || ((uint64_t)pd[index] & PTE_P) == 0) {
+        return NULL;
+    }
+    return (void *)P2V(PTE_ADDR(pd[index]));
+}
+
+// Give dst_map a private copy of src_map's user page (used by fork).
+bool copy_uvm(uint64_t dst_map, uint64_t src_map)
+{
+    void *src = user_page(src_map);
+    void *dst;
+
+    if (src == NULL) {
+        return false;
+    }
+
+    dst = setup_uvm(dst_map);
+    if (dst == NULL) {
+        return false;
+    }
+
+    memcpy(dst, src, PAGE_SIZE);
+    return true;
 }
 
 // Free PDT
@@ -301,7 +358,7 @@ static void free_pdt(uint64_t map)
             PD *pdptr = (PD*) P2V(PDE_ADDR(map_entry[i]));
 
             for (size_t j = 0; j < kPageDirSize; j++) {
-                if ((uint64_t)pdptr[i] & PTE_P) {
+                if ((uint64_t)pdptr[j] & PTE_P) {
                     kfree(P2V(PDE_ADDR(pdptr[j])));
                     pdptr[j] = 0;
                 }
@@ -329,7 +386,7 @@ static void free_pml4t(uint64_t map)
 
 void free_vm(uint64_t map) 
 {
-    free_pages(map, 0x400000, 0x400000+PAGE_SIZE);
+    free_pages(map, USER_BASE, USER_END);
     free_pdt(map);
     free_pdpt(map);
     free_pml4t(map);

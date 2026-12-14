@@ -4,6 +4,7 @@ global memset
 global memcpy
 global memmove
 global memcmp
+global out_byte
 
 memset:
 	cld
@@ -44,3 +45,9 @@ memmove:
 	cld
 	ret
 
+; void out_byte(uint16_t port (rdi), uint8_t value (rsi))
+out_byte:
+	mov rdx, rdi
+	mov rax, rsi
+	out dx, al
+	ret

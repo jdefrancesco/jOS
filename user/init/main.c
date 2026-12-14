@@ -1,9 +1,25 @@
+// init - PID 1. Starts the shell and starts a new one whenever it exits.
 #include "lib.h"
+
+#define SHELL_PATH "sh"
+#define RETRY_TICKS 100
 
 int main(void)
 {
     while (1) {
-        waitu();
+        int pid = forku();
+
+        if (pid == 0) {
+            execu(SHELL_PATH);
+            printf("init: cannot run %s\n", SHELL_PATH);
+            exitu();
+        }
+        if (pid < 0) {
+            printf("init: fork failed\n");
+            sleepu(RETRY_TICKS);
+            continue;
+        }
+        waitu(pid);
     }
     return 0;
 }

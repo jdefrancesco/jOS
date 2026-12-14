@@ -60,7 +60,15 @@ uint64_t get_ticks(void)
 static void timer_handler(void)
 {
     ticks++;
-    wake_up(-1);
+    wake_up(WAIT_TIMER);
+}
+
+// An exception in kernel mode is a kernel bug: report it and stop.
+static void kernel_panic(const struct trap_frame_t *tf)
+{
+    printk("[PANIC] Kernel trap %d, error %x, RIP %x, CR2 %x\n",
+           tf->trapno, tf->errorcode, tf->rip, read_cr2());
+    while (1) { }
 }
 
 // Handler of interrupts
@@ -107,7 +115,7 @@ __attribute__((used)) void handler(struct trap_frame_t *tf)
                 printk("RIP: %x\n", tf->rip);
                 exit();
             } else {
-                while (1) { }
+                kernel_panic(tf);
             }
     }
 

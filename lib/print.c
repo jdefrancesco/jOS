@@ -8,6 +8,8 @@
 #include <stddef.h>
 #include <stdarg.h>
 
+#include "lib.h"
+
 
 // the row, col = 0, 0
 // NOTE: AFTER we turn on memory manager, we need to use the Virtual Address of 0xb8000
@@ -20,13 +22,12 @@
 #define MAX_BUFF_SIZE 1024
 #define DIGITS_BUFF_SIZE 25
 
-extern int writeu(char *buffer, size_t buffer_size);
 
 // Unsigned decimal to string formatting function.
 static size_t udec_to_string(char *buffer, size_t pos, uint64_t digits)
 {
     // const char * const kDecDigits = DEC_DIGITS;
-    char digits_map[10] = DEC_DIGITS;
+    const char digits_map[] = DEC_DIGITS;
     char digits_buffer[DIGITS_BUFF_SIZE] = {0};
     int sz = 0;
 
@@ -44,17 +45,18 @@ static size_t udec_to_string(char *buffer, size_t pos, uint64_t digits)
 }
 
 
-static size_t dec_to_string(char *buffer, size_t pos, uint64_t digits)
+static size_t dec_to_string(char *buffer, size_t pos, int64_t digits)
 {
     size_t sz = 0;
+    uint64_t magnitude = (uint64_t)digits;
 
     if (digits < 0) {
-        digits = -digits;
+        magnitude = 0 - magnitude;
         buffer[pos++] = '-';
         sz = 1;
     }
 
-    sz += udec_to_string(buffer, pos, (uint64_t)digits);
+    sz += udec_to_string(buffer, pos, magnitude);
     return sz;
 }
 

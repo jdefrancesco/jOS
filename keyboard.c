@@ -4,19 +4,23 @@
 
 #include <stdint.h>
 
-static const unsigned char kShiftCode[] = {
+// Scan codes are one byte, so every table covers all 256 values; codes we
+// do not map read as 0 instead of past the end of the array.
+#define SCAN_CODE_COUNT 256
+
+static const unsigned char kShiftCode[SCAN_CODE_COUNT] = {
     [0x2A] = SHIFT,
     [0x36] = SHIFT,
     [0xAA] = SHIFT,
     [0xB6] = SHIFT
 };
 
-static const unsigned char kLockCode[] = {
+static const unsigned char kLockCode[SCAN_CODE_COUNT] = {
     [0x3A] = CAPS_LOCK,
 };
 
 // Scancode set 1. If key is 0 it is invalid.
-static const unsigned char kKeyMap[] = {
+static const unsigned char kKeyMap[SCAN_CODE_COUNT] = {
     0, 0, '1', '2', '3', '4', '5', '6', '7', '8', '9', '0',
     '-', '=', '\b', 0, 'q', 'w', 'e', 'r', 't', 'y', 'u',
     'i', 'o', 'p', '[', ']', '\n', 0, 'a', 's', 'd', 'f',
@@ -24,8 +28,8 @@ static const unsigned char kKeyMap[] = {
     'x', 'c', 'v', 'b', 'n', 'm', ',', '.', '/', 0, '*', 0, ' '
 };
 
-static const unsigned char kShiftKeyMap[] = {
-    0, 1, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')',
+static const unsigned char kShiftKeyMap[SCAN_CODE_COUNT] = {
+    0, 0, '!', '@', '#', '$', '%', '^', '&', '*', '(', ')',
     '_', '+', '\b', '\t', 'Q', 'W', 'E', 'R', 'T', 'Y', 'U',
     'I', 'O', 'P', '{', '}', '\n', 0, 'A', 'S', 'D', 'F', 'G',
     'H', 'J', 'K', 'L', ':', '"', '~', 0, '|', 'Z', 'X', 'C',
@@ -52,14 +56,16 @@ static void write_key_buffer(char ch)
 
 char read_key_buffer(void)
 {
-    int front = key_buffer.front;
+    char ch;
 
-    if (front == key_buffer.end) {
-        sleep(-2);       
+    // Another reader may empty the buffer before we run again, so re-check.
+    while (key_buffer.front == key_buffer.end) {
+        sleep(WAIT_KEYBOARD);
     }
-    
+
+    ch = key_buffer.buffer[key_buffer.front];
     key_buffer.front = (key_buffer.front + 1) % key_buffer.size;
-    return key_buffer.buffer[front];
+    return ch;
 }
 
 // Obtain value from keyboard with inb interface.
@@ -114,6 +120,6 @@ void keyboard_handler(void)
     if (ch > 0) {
         write_key_buffer(ch);
         // Wake up with -2 meaning processes waiting for kb.
-        wake_up(-2);
+        wake_up(WAIT_KEYBOARD);
     }
 }

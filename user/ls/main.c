@@ -1,0 +1,34 @@
+// ls - list the root directory of the boot disk.
+#include <stdint.h>
+
+#include "lib.h"
+
+#define NAME_COLUMN_WIDTH 14
+#define ATTR_DIRECTORY 0x10
+
+static void print_padded(const char *name, size_t width)
+{
+    printf("%s", name);
+    for (size_t len = strlen(name); len < width; len++) {
+        printf(" ");
+    }
+}
+
+int main(void)
+{
+    struct dirent_t entry;
+    int count = 0;
+
+    printf("NAME          SIZE\n");
+    for (int cursor = readdiru(0, &entry); cursor > 0; cursor = readdiru(cursor, &entry)) {
+        print_padded(entry.name, NAME_COLUMN_WIDTH);
+        if (entry.attributes & ATTR_DIRECTORY) {
+            printf("<DIR>\n");
+        } else {
+            printf("%u\n", (uint64_t)entry.size);
+        }
+        count++;
+    }
+    printf("%d file(s)\n", (int64_t)count);
+    return 0;
+}
