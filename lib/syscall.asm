@@ -93,5 +93,5 @@ readu:             syscall3 SYS_READ
 fsizeu:            syscall1 SYS_FSIZE
 closeu:            syscall1 SYS_CLOSE
 forku:             syscall0 SYS_FORK
-execu:             syscall1 SYS_EXEC
+execu:             syscall2 SYS_EXEC
 readdiru:          syscall2 SYS_READDIR

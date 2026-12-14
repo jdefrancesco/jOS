@@ -4,6 +4,7 @@
 #include "trap.h"
 #include "klib.h"
 #include "file.h"
+#include "exec_args.h"
 
 struct process_t  {
     struct list_t *next;
@@ -80,5 +81,5 @@ void wake_up(int wait);
 int wait(int pid);
 void exit(void);
 int fork(void);
-int exec(const char *path);
+int exec(const char *path, const struct exec_args_t *args);
 #endif

@@ -7,6 +7,7 @@
 #include "print.h"
 #include "debug.h"
 #include "file.h"
+#include "exec_args.h"
 
 // Ring 3 selectors (see the GDT in kernel.asm) and initial user RFLAGS.
 #define USER_CS (0x10 | 3)
@@ -67,6 +68,20 @@ static void init_user_frame(struct trap_frame_t *tf)
     tf->ss = USER_SS;
     tf->rsp = USER_END;
     tf->rflags = USER_RFLAGS;
+}
+
+// Enter a freshly loaded program with its arguments on the stack and
+// argc/argv in rdi/rsi, which user/start.asm passes on to main().
+// stack_top is where the kernel can reach USER_END right now.
+static void start_program(struct trap_frame_t *tf, uint8_t *stack_top,
+                          const struct exec_args_t *args)
+{
+    uint64_t argv_va;
+
+    init_user_frame(tf);
+    tf->rsp = (int64_t)exec_args_layout(args, stack_top, USER_END, &argv_va);
+    tf->rdi = args->argc;
+    tf->rsi = (int64_t)argv_va;
 }
 
 // Return a process slot and everything it owns to the free pools.
@@ -139,7 +154,9 @@ static void init_idle_process(void)
 static void init_user_process(void)
 {
     struct process_t *proc = alloc_new_process(NO_PARENT);
-    void *image;
+    struct exec_args_t args;
+    bool has_args;
+    uint8_t *image;
 
     ASSERT(proc != NULL);
     image = setup_uvm(proc->page_map);
@@ -149,6 +166,11 @@ static void init_user_process(void)
         printk("[FATAL] Cannot load %s from the boot disk\n", INIT_PATH);
         ASSERT(0);
     }
+    exec_args_init(&args);
+    has_args = exec_args_push(&args, INIT_PATH);
+    ASSERT(has_args);
+    // init's page is not mapped yet, so write its stack through the kernel.
+    start_program(proc->tf, image + PAGE_SIZE, &args);
 
     proc->state = PROC_READY;
     append_list_tail(&pc.ready_list, (struct list_t *)proc);
@@ -328,11 +350,11 @@ int fork(void)
     return child->pid;
 }
 
-// Replace the current program with the file at path (already copied into
-// kernel memory). Returns -1, leaving the caller untouched, if the file
-// does not exist or cannot fit; on success the process starts over at
-// USER_BASE when the system call returns.
-int exec(const char *path)
+// Replace the current program with the file at path, passing it args (both
+// already copied into kernel memory). Returns -1, leaving the caller
+// untouched, if the file does not exist or cannot fit; on success the
+// process starts over at USER_BASE when the system call returns.
+int exec(const char *path, const struct exec_args_t *args)
 {
     struct process_t *process = pc.curr_process;
     int64_t size = file_stat_size(path);
@@ -348,6 +370,6 @@ int exec(const char *path)
         exit();
     }
 
-    init_user_frame(process->tf);
+    start_program(process->tf, (uint8_t *)USER_END, args);
     return 0;
 }

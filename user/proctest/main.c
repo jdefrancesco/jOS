@@ -1,14 +1,42 @@
 // proctest - exercises the process life cycle for the end-to-end tests.
-//  1. Waiting on a process that is not our child fails instead of hanging.
-//  2. A child that outlives its parent is still reaped when it exits.
+//  1. exec rejects argument lists the kernel cannot accept, and we keep
+//     running (a wrongly accepted one would replace us with echo).
+//  2. Waiting on a process that is not our child fails instead of hanging.
+//  3. A child that outlives its parent is still reaped when it exits.
 #include "lib.h"
 
 #define INIT_PID 1
 #define ORPHAN_TICKS 10
+#define TARGET "echo"
+#define KERNEL_ADDRESS 0xffff800000200000ULL // not user memory
+#define LONG_ARG_LEN (MAX_ARG_BYTES / 2)
+
+static void check_exec_rejects_bad_args(void)
+{
+    char name[] = TARGET;
+    char long_arg[LONG_ARG_LEN + 1];
+    char *too_many[MAX_ARGS + 2];
+    char *too_long[] = { long_arg, long_arg, NULL };
+    char *bad_arg[] = { name, (char *)KERNEL_ADDRESS, NULL };
+
+    for (int i = 0; i <= MAX_ARGS; i++) {
+        too_many[i] = name;
+    }
+    too_many[MAX_ARGS + 1] = NULL;
+    memset(long_arg, 'x', LONG_ARG_LEN);
+    long_arg[LONG_ARG_LEN] = '\0';
+
+    printf("exec too many args: %d\n", (int64_t)execu(TARGET, too_many));
+    printf("exec args too long: %d\n", (int64_t)execu(TARGET, too_long));
+    printf("exec bad argv: %d\n", (int64_t)execu(TARGET, (char *const *)KERNEL_ADDRESS));
+    printf("exec bad arg: %d\n", (int64_t)execu(TARGET, bad_arg));
+}
 
 int main(void)
 {
     int pid;
+
+    check_exec_rejects_bad_args();
 
     printf("wait init: %d\n", (int64_t)waitu(INIT_PID));
 

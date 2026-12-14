@@ -1,0 +1,2 @@
+Welcome to jOS, a small 64-bit UNIX-like operating system.
+Type 'help' for the shell built-ins, or 'ls' to see what is on the disk.

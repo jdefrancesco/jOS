@@ -12,3 +12,5 @@ jOS.code-workspace
 kernel.bin
 kernel
 build/
+# Text files in rootfs/ go on the disk image, so keep them despite *.txt.
+!rootfs/*.txt

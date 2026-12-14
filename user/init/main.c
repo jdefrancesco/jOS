@@ -6,11 +6,14 @@
 
 int main(void)
 {
+    char shell[] = SHELL_PATH;
+    char *const argv[] = { shell, NULL };
+
     while (1) {
         int pid = forku();
 
         if (pid == 0) {
-            execu(SHELL_PATH);
+            execu(SHELL_PATH, argv);
             printf("init: cannot run %s\n", SHELL_PATH);
             exitu();
         }

@@ -15,8 +15,20 @@ IMAGE = os.environ.get("JOS_IMAGE", os.path.join(os.path.dirname(__file__), ".."
 CPU = os.environ.get("QEMU_CPU", "qemu64,+pdpe1gb")
 BOOT_TIMEOUT_S = 20.0
 REPEATED_RUNS = 25  # well past NUM_PROC, so leaked processes would show up
-PROGRAMS = ["KERNEL.BIN", "INIT", "SH", "LS", "TOTALMEM", "PROCTEST"]
-PROCTEST_OUTPUT = ["wait init: -1", "fork: ok"]
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+# Every file on the disk, in the order the Makefile adds them.
+DISK_FILES = ["KERNEL.BIN", "INIT", "SH", "LS", "TOTALMEM", "PROCTEST", "ECHO", "CAT", "MOTD.TXT"]
+PROCTEST_OUTPUT = [
+    "exec too many args: -1",
+    "exec args too long: -1",
+    "exec bad argv: -1",
+    "exec bad arg: -1",
+    "wait init: -1",
+    "fork: ok",
+]
+MAX_ARGS = 16  # EXEC_MAX_ARGS in exec_args.h
+with open(os.path.join(ROOT, "rootfs", "motd.txt"), encoding="ascii") as motd_file:
+    MOTD = motd_file.read().splitlines()
 
 
 def boot(memory_mb: int = 1024, cpu: str = CPU) -> QemuVM:
@@ -45,8 +57,8 @@ class ShellTest(unittest.TestCase):
     def test_ls_lists_every_file_on_the_disk(self) -> None:
         output = self.vm.run_command("ls")
         names = [line.split()[0] for line in output[1:-1]]
-        self.assertEqual(names, PROGRAMS)
-        self.assertEqual(output[-1], f"{len(PROGRAMS)} file(s)")
+        self.assertEqual(names, DISK_FILES)
+        self.assertEqual(output[-1], f"{len(DISK_FILES)} file(s)")
 
     def test_totalmem_reports_ram(self) -> None:
         self.assertEqual(self.vm.run_command("totalmem"), ["Total memory: 1023MB"])
@@ -76,13 +88,45 @@ class ShellTest(unittest.TestCase):
             self.assertEqual(self.vm.run_command("totalmem"), ["Total memory: 1023MB"])
 
     def test_waiting_on_a_non_child_fails_instead_of_hanging(self) -> None:
-        self.assertEqual(self.vm.run_command("proctest")[0], PROCTEST_OUTPUT[0])
+        self.assertIn("wait init: -1", self.vm.run_command("proctest"))
+
+    def test_exec_rejects_bad_argument_lists(self) -> None:
+        self.assertEqual(self.vm.run_command("proctest")[:4], PROCTEST_OUTPUT[:4])
 
     def test_orphaned_children_are_reaped(self) -> None:
         # Each run leaves a child that exits after its parent; leaked ones
         # would fill the process table and make fork fail.
         for _ in range(REPEATED_RUNS):
             self.assertEqual(self.vm.run_command("proctest"), PROCTEST_OUTPUT)
+
+    def test_echo_prints_its_arguments(self) -> None:
+        self.assertEqual(self.vm.run_command("echo hello   jOS  world"), ["hello jOS world"])
+
+    def test_echo_without_arguments_prints_an_empty_line(self) -> None:
+        self.assertEqual(self.vm.run_command("echo"), [""])
+
+    def test_programs_get_their_name_as_argv0(self) -> None:
+        self.assertEqual(self.vm.run_command("CAT"), ["usage: CAT FILE..."])
+
+    def test_cat_prints_each_file(self) -> None:
+        self.assertEqual(self.vm.run_command("cat motd.txt MOTD.TXT"), MOTD + MOTD)
+
+    def test_cat_reports_missing_files_and_carries_on(self) -> None:
+        self.assertEqual(
+            self.vm.run_command("cat nofile.txt motd.txt"),
+            ["cat: nofile.txt: no such file", *MOTD],
+        )
+
+    def test_a_program_can_take_the_maximum_arguments(self) -> None:
+        words = " ".join(str(i) for i in range(MAX_ARGS - 1))  # plus argv[0]
+        self.assertEqual(self.vm.run_command(f"echo {words}"), [words])
+
+    def test_too_many_arguments_are_rejected(self) -> None:
+        words = " ".join(str(i) for i in range(MAX_ARGS))
+        self.assertEqual(
+            self.vm.run_command(f"echo {words}"),
+            [f"[ERROR] too many arguments (max {MAX_ARGS})"],
+        )
 
 
 class BootEnvironmentTest(unittest.TestCase):

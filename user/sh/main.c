@@ -12,7 +12,8 @@ static const char * const kShellPrompt = "[jsh ]$ ";
 static void cmd_help(void)
 {
     printf("Built-ins: help, exit. Anything else runs the program of that\n");
-    printf("name from the boot disk; try 'ls' to see what is there.\n");
+    printf("name from the boot disk with the words after it as arguments,\n");
+    printf("e.g. 'cat motd.txt'; try 'ls' to see what is there.\n");
 }
 
 // Read one line with echo and backspace editing. Always NUL-terminated.
@@ -44,28 +45,42 @@ static size_t read_line(char *buffer, size_t max)
     return len;
 }
 
-// Strip leading and trailing spaces in place.
-static char *trim(char *s)
+// Split line into space-separated words in place, filling argv (which holds
+// MAX_ARGS + 1 entries) and ending it with NULL. Returns the word count, or
+// -1 if there are more than MAX_ARGS words.
+static int split_args(char *line, char *argv[])
 {
-    size_t len;
+    int argc = 0;
 
-    while (*s == ' ') {
-        s++;
+    while (true) {
+        while (*line == ' ') {
+            line++;
+        }
+        if (*line == '\0') {
+            break;
+        }
+        if (argc == MAX_ARGS) {
+            return -1;
+        }
+        argv[argc++] = line;
+        while (*line != ' ' && *line != '\0') {
+            line++;
+        }
+        if (*line == ' ') {
+            *line++ = '\0';
+        }
     }
-    len = strlen(s);
-    while (len > 0 && s[len - 1] == ' ') {
-        s[--len] = '\0';
-    }
-    return s;
+    argv[argc] = NULL;
+    return argc;
 }
 
-static void run_program(const char *name)
+static void run_program(char *argv[])
 {
-    int fd = openu(name);
+    int fd = openu(argv[0]);
     int pid;
 
     if (fd < 0) {
-        printf("[ERROR] %s: command not found\n", name);
+        printf("[ERROR] %s: command not found\n", argv[0]);
         return;
     }
     closeu(fd);
@@ -76,8 +91,8 @@ static void run_program(const char *name)
         return;
     }
     if (pid == 0) {
-        execu(name);
-        printf("[ERROR] %s: cannot execute\n", name);
+        execu(argv[0], argv);
+        printf("[ERROR] %s: cannot execute\n", argv[0]);
         exitu();
     }
     waitu(pid);
@@ -86,25 +101,30 @@ static void run_program(const char *name)
 int main(void)
 {
     char buffer[MAX_LINE + 1];
+    char *argv[MAX_ARGS + 1];
 
     while (true) {
-        char *cmd;
+        int argc;
 
         printf("%s", kShellPrompt);
         read_line(buffer, MAX_LINE);
-        cmd = trim(buffer);
+        argc = split_args(buffer, argv);
 
-        if (cmd[0] == '\0') {
+        if (argc < 0) {
+            printf("[ERROR] too many arguments (max %d)\n", (int64_t)MAX_ARGS);
             continue;
         }
-        if (strcmp(cmd, "exit") == 0) {
+        if (argc == 0) {
+            continue;
+        }
+        if (strcmp(argv[0], "exit") == 0) {
             break;
         }
-        if (strcmp(cmd, "help") == 0) {
+        if (strcmp(argv[0], "help") == 0) {
             cmd_help();
             continue;
         }
-        run_program(cmd);
+        run_program(argv);
     }
 
     return 0;

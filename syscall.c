@@ -8,6 +8,7 @@
 #include "keyboard.h"
 #include "memory.h"
 #include "file.h"
+#include "exec_args.h"
 
 // User programs call int 0x80 with rax = syscall number, rdi = argument
 // count and rsi = pointer to an array of 64-bit arguments on their stack.
@@ -138,15 +139,45 @@ static int64_t sys_fork(int64_t *argptr)
     return fork();
 }
 
+// Copy a NULL-terminated user argv array (0 means no arguments).
+static bool copy_user_args(struct exec_args_t *args, uint64_t argv)
+{
+    char arg[EXEC_ARG_BYTES];
+
+    exec_args_init(args);
+    if (argv == 0) {
+        return true;
+    }
+    // One slot more than the limit, for the terminating NULL.
+    for (uint64_t i = 0; i <= EXEC_MAX_ARGS; i++) {
+        uint64_t slot = argv + i * sizeof(uint64_t);
+        uint64_t arg_ptr;
+
+        if (!is_user_range(slot, sizeof(uint64_t))) {
+            return false;
+        }
+        arg_ptr = *(const uint64_t *)slot;
+        if (arg_ptr == 0) {
+            return true;
+        }
+        if (!copy_user_string(arg, arg_ptr, sizeof(arg)) || !exec_args_push(args, arg)) {
+            return false;
+        }
+    }
+    return false;
+}
+
 static int64_t sys_exec(int64_t *argptr)
 {
-    // exec() wipes user memory, so take the path out of it first.
+    // exec() wipes user memory, so take the path and arguments out first.
     char path[PATH_MAX_LEN];
+    struct exec_args_t args;
 
-    if (!copy_user_string(path, (uint64_t)argptr[0], sizeof(path))) {
+    if (!copy_user_string(path, (uint64_t)argptr[0], sizeof(path)) ||
+        !copy_user_args(&args, (uint64_t)argptr[1])) {
         return -1;
     }
-    return exec(path);
+    return exec(path, &args);
 }
 
 static int64_t sys_readdir(int64_t *argptr)
@@ -178,7 +209,7 @@ void init_system_call(void)
     register_call(SYS_FSIZE, sys_fsize, 1);
     register_call(SYS_CLOSE, sys_close, 1);
     register_call(SYS_FORK, sys_fork, 0);
-    register_call(SYS_EXEC, sys_exec, 1);
+    register_call(SYS_EXEC, sys_exec, 2);
     register_call(SYS_READDIR, sys_readdir, 2);
 }
 

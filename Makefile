@@ -4,7 +4,7 @@
 #   make run        boot it in QEMU
 #   make bochs      boot it in Bochs (see bochsrc)
 #   make test       host unit tests + QEMU end-to-end tests
-#   make coverage   line coverage of the host-tested code (fat16.c)
+#   make coverage   line coverage of the host-tested code (fat16.c, exec_args.c)
 #   make clean
 
 AS      := nasm
@@ -42,7 +42,7 @@ all: $(IMAGE)
 # kernel.asm must come first: the loader jumps to the start of the image.
 KERNEL_ASM := kernel.asm trap_asm.asm klib_asm.asm
 KERNEL_C   := main.c trap.c print.c debug.c memory.c process.c syscall.c \
-              klib.c keyboard.c fat16.c file.c
+              klib.c keyboard.c fat16.c file.c exec_args.c
 KERNEL_OBJS := $(KERNEL_ASM:%.asm=$(BUILD)/kernel/%.o) $(KERNEL_C:%.c=$(BUILD)/kernel/%.o)
 KERNEL_BIN := $(BUILD)/kernel/kernel.bin
 
@@ -92,7 +92,7 @@ $(BUILD)/boot/loader.bin: $(BUILD)/boot/stage2.bin $(BUILD)/boot/loader_c.bin
 	cat $^ > $@
 
 # ---- user space ----------------------------------------------------------
-USER_PROGS := init sh ls totalmem proctest
+USER_PROGS := init sh ls totalmem proctest echo cat
 USER_CFLAGS := $(CFLAGS) -Ilib
 LIB_OBJS := $(BUILD)/lib/print.o $(BUILD)/lib/string.o $(BUILD)/lib/syscall.o $(BUILD)/lib/lib.o
 USER_LIB := $(BUILD)/lib/libjos.a
@@ -125,9 +125,13 @@ $(BUILD)/user/%.bin: $(BUILD)/user/%.elf
 	$(OBJCOPY) -O binary $< $@
 
 # ---- disk image ----------------------------------------------------------
-IMAGE_FILES := $(KERNEL_BIN)=KERNEL.BIN $(foreach p,$(USER_PROGS),$(BUILD)/user/$(p).bin=$(p))
+# Regular files directly under rootfs/ are copied as-is (names must fit
+# FAT 8.3; subdirectories and dotfiles are skipped).
+ROOTFS_FILES := $(sort $(shell find rootfs -maxdepth 1 -type f ! -name '.*'))
+IMAGE_FILES := $(KERNEL_BIN)=KERNEL.BIN $(foreach p,$(USER_PROGS),$(BUILD)/user/$(p).bin=$(p)) \
+               $(ROOTFS_FILES)
 
-$(IMAGE): $(BUILD)/boot/boot.bin $(BUILD)/boot/loader.bin $(KERNEL_BIN) $(USER_BINS) tools/mkimg.py
+$(IMAGE): $(BUILD)/boot/boot.bin $(BUILD)/boot/loader.bin $(KERNEL_BIN) $(USER_BINS) $(ROOTFS_FILES) tools/mkimg.py
 	$(PYTHON) tools/mkimg.py --out $@ --mbr $(BUILD)/boot/boot.bin \
 	    --stage2 $(BUILD)/boot/loader.bin --cylinders $(DISK_CYLINDERS) $(IMAGE_FILES)
 
@@ -139,33 +143,40 @@ bochs: $(IMAGE)
 
 # ---- tests ---------------------------------------------------------------
 FIXTURE := $(BUILD)/test/fixture.img
-TEST_FAT16 := $(BUILD)/test/test_fat16
+# Host unit tests: tests/test_NAME.c exercises NAME.c.
+UNIT_TESTS := fat16 exec_args
+COV := $(BUILD)/coverage
+COV_CFLAGS := -std=c99 -g -fprofile-instr-generate -fcoverage-mapping
 
 $(FIXTURE): tests/make_fixture.py tools/mkimg.py
 	@mkdir -p $(@D)
 	$(PYTHON) tests/make_fixture.py $@
 
-$(TEST_FAT16): tests/test_fat16.c fat16.c fat16.h
+$(BUILD)/test/test_%: tests/test_%.c %.c %.h
 	@mkdir -p $(@D)
-	$(HOSTCC) $(HOST_CFLAGS) tests/test_fat16.c fat16.c -o $@
+	$(HOSTCC) $(HOST_CFLAGS) tests/test_$*.c $*.c -o $@
+
+$(COV)/test_%: tests/test_%.c %.c %.h
+	@mkdir -p $(@D)
+	$(HOSTCC) $(COV_CFLAGS) tests/test_$*.c $*.c -o $@
 
 test: test-unit test-e2e
 
-test-unit: $(TEST_FAT16) $(FIXTURE)
-	$(TEST_FAT16) $(FIXTURE)
+test-unit: $(UNIT_TESTS:%=$(BUILD)/test/test_%) $(FIXTURE)
+	$(BUILD)/test/test_fat16 $(FIXTURE)
+	$(BUILD)/test/test_exec_args
 	$(PYTHON) tests/test_mkimg.py
 
 test-e2e: $(IMAGE)
 	JOS_IMAGE=$(IMAGE) QEMU_CPU=$(QEMU_CPU) $(PYTHON) tests/test_e2e.py
 
-coverage: $(FIXTURE)
-	@mkdir -p $(BUILD)/coverage
-	$(HOSTCC) -std=c99 -g -fprofile-instr-generate -fcoverage-mapping \
-	    tests/test_fat16.c fat16.c -o $(BUILD)/coverage/test_fat16
-	LLVM_PROFILE_FILE=$(BUILD)/coverage/fat16.profraw $(BUILD)/coverage/test_fat16 $(FIXTURE)
-	xcrun llvm-profdata merge -o $(BUILD)/coverage/fat16.profdata $(BUILD)/coverage/fat16.profraw
-	xcrun llvm-cov report $(BUILD)/coverage/test_fat16 \
-	    -instr-profile=$(BUILD)/coverage/fat16.profdata fat16.c
+coverage: $(UNIT_TESTS:%=$(COV)/test_%) $(FIXTURE)
+	rm -f $(COV)/*.profraw
+	LLVM_PROFILE_FILE=$(COV)/fat16.profraw $(COV)/test_fat16 $(FIXTURE)
+	LLVM_PROFILE_FILE=$(COV)/exec_args.profraw $(COV)/test_exec_args
+	xcrun llvm-profdata merge -o $(COV)/unit.profdata $(COV)/*.profraw
+	xcrun llvm-cov report $(COV)/test_fat16 -object $(COV)/test_exec_args \
+	    -instr-profile=$(COV)/unit.profdata $(UNIT_TESTS:%=%.c)
 
 clean:
 	rm -rf $(BUILD)
