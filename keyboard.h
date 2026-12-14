@@ -16,6 +16,5 @@ struct keyboard_buffer_t {
 
 char read_key_buffer(void);
 void keyboard_handler(void);
-unsigned char in_byte(uint16_t port);
 
 #endif

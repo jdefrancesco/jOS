@@ -1,0 +1,186 @@
+// ata.c - polled PIO driver for the primary ATA master (LBA28).
+#include "ata.h"
+#include "io.h"
+#include "print.h"
+
+// Primary bus registers.
+#define ATA_DATA         0x1F0
+#define ATA_ERROR        0x1F1
+#define ATA_SECTOR_COUNT 0x1F2
+#define ATA_LBA_LOW      0x1F3
+#define ATA_LBA_MID      0x1F4
+#define ATA_LBA_HIGH     0x1F5
+#define ATA_DRIVE        0x1F6
+#define ATA_STATUS       0x1F7 // read
+#define ATA_COMMAND      0x1F7 // write
+#define ATA_CONTROL      0x3F6 // write: device control; read: alternate status
+
+#define STATUS_ERR 0x01
+#define STATUS_DRQ 0x08 // data ready to transfer
+#define STATUS_DF  0x20 // drive fault
+#define STATUS_BSY 0x80
+#define STATUS_FLOATING 0xFF // nothing attached to the bus
+#define CONTROL_NIEN 0x02    // no interrupts from the drive
+#define CONTROL_SRST 0x04    // software reset of the drives on the bus
+
+#define CMD_READ_SECTORS 0x20
+#define CMD_IDENTIFY     0xEC
+
+#define DRIVE_MASTER_LBA 0xE0 // master, LBA addressing; low nibble = LBA 24-27
+#define LBA28_LIMIT (1u << 28)
+#define MAX_SECTORS_PER_COMMAND 255 // the sector count register is 8 bits
+#define WORDS_PER_SECTOR (ATA_SECTOR_SIZE / 2)
+#define IDENTIFY_LBA28_SECTORS 60 // words 60-61: addressable sectors
+// Delays count alternate-status reads, each of which takes at least ~100 ns.
+#define SETTLE_READS 4            // 400 ns after selecting a drive or a command
+#define RESET_HOLD_READS 50       // SRST must stay set for 5 us
+#define RESET_RECOVERY_READS 20000 // 2 ms before status is valid after a reset
+#define POLL_LIMIT 1000000        // status reads before giving up
+
+static uint32_t disk_sectors;
+
+// Wait by reading the alternate status, which has no side effects.
+static void delay_reads(uint32_t reads)
+{
+    for (uint32_t i = 0; i < reads; i++) {
+        (void)in_byte(ATA_CONTROL);
+    }
+}
+
+// The drive needs 400 ns before the status register means anything.
+static void settle(void)
+{
+    delay_reads(SETTLE_READS);
+}
+
+// Wait for the drive to finish (BSY clear) and, with want_data, to have a
+// sector ready. False on an error, a drive fault or a timeout. The last
+// status read is left in *status.
+static bool wait_drive(bool want_data, uint8_t *status)
+{
+    for (uint32_t i = 0; i < POLL_LIMIT; i++) {
+        *status = in_byte(ATA_STATUS);
+        if (*status & STATUS_BSY) {
+            continue;
+        }
+        if (*status & (STATUS_ERR | STATUS_DF)) {
+            return false;
+        }
+        if (!want_data || (*status & STATUS_DRQ)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Software reset: aborts whatever the drive was doing, which a failed or
+// timed-out command can leave half done (busy, or holding unread data).
+static bool reset_drive(void)
+{
+    uint8_t status;
+
+    out_byte(ATA_CONTROL, CONTROL_SRST | CONTROL_NIEN);
+    delay_reads(RESET_HOLD_READS);
+    out_byte(ATA_CONTROL, CONTROL_NIEN);
+    delay_reads(RESET_RECOVERY_READS);
+    if (!wait_drive(false, &status)) {
+        printk("[ata] drive did not recover from a reset: status %x\n", (uint64_t)status);
+        return false;
+    }
+    return true;
+}
+
+// A command may only be written to an idle drive: not busy, no error and
+// no data waiting. Anything else is left over from a failure; reset it.
+static bool ready_for_command(void)
+{
+    uint8_t status;
+
+    if (wait_drive(false, &status) && !(status & STATUS_DRQ)) {
+        return true;
+    }
+    printk("[ata] drive not ready (status %x), resetting it\n", (uint64_t)status);
+    return reset_drive();
+}
+
+static void select_lba(uint32_t lba, uint8_t count)
+{
+    out_byte(ATA_DRIVE, (uint8_t)(DRIVE_MASTER_LBA | ((lba >> 24) & 0x0F)));
+    settle();
+    out_byte(ATA_SECTOR_COUNT, count);
+    out_byte(ATA_LBA_LOW, (uint8_t)lba);
+    out_byte(ATA_LBA_MID, (uint8_t)(lba >> 8));
+    out_byte(ATA_LBA_HIGH, (uint8_t)(lba >> 16));
+}
+
+uint32_t ata_init(void)
+{
+    uint16_t identify[WORDS_PER_SECTOR];
+    uint8_t status;
+
+    disk_sectors = 0;
+    out_byte(ATA_CONTROL, CONTROL_NIEN);
+    if (in_byte(ATA_STATUS) == STATUS_FLOATING) {
+        return 0; // nothing on the bus
+    }
+    // Registers written while the drive is busy (e.g. spinning up) are lost.
+    if (!wait_drive(false, &status)) {
+        return 0;
+    }
+    select_lba(0, 0);
+    out_byte(ATA_COMMAND, CMD_IDENTIFY);
+    settle();
+
+    status = in_byte(ATA_STATUS);
+    if (status == 0 || status == STATUS_FLOATING) {
+        return 0; // no drive
+    }
+    // ATAPI and SATA devices answer IDENTIFY with a signature here instead.
+    if (!wait_drive(false, &status) || in_byte(ATA_LBA_MID) != 0 || in_byte(ATA_LBA_HIGH) != 0 ||
+        !wait_drive(true, &status)) {
+        return 0;
+    }
+    in_words(ATA_DATA, identify, WORDS_PER_SECTOR);
+
+    disk_sectors = identify[IDENTIFY_LBA28_SECTORS] |
+                   ((uint32_t)identify[IDENTIFY_LBA28_SECTORS + 1] << 16);
+    if (disk_sectors > LBA28_LIMIT) {
+        disk_sectors = LBA28_LIMIT;
+    }
+    return disk_sectors;
+}
+
+bool ata_read(uint32_t lba, uint32_t count, void *buffer)
+{
+    uint8_t *out = buffer;
+
+    if (lba >= disk_sectors || count > disk_sectors - lba) {
+        printk("[ata] read of %u sectors at LBA %u is off the disk\n",
+               (uint64_t)count, (uint64_t)lba);
+        return false;
+    }
+    while (count > 0) {
+        uint32_t batch = count < MAX_SECTORS_PER_COMMAND ? count : MAX_SECTORS_PER_COMMAND;
+        uint8_t status;
+
+        if (!ready_for_command()) {
+            return false;
+        }
+        select_lba(lba, (uint8_t)batch);
+        out_byte(ATA_COMMAND, CMD_READ_SECTORS);
+        for (uint32_t i = 0; i < batch; i++) {
+            settle();
+            if (!wait_drive(true, &status)) {
+                printk("[ata] read at LBA %u failed: status %x, error %x\n",
+                       (uint64_t)(lba + i), (uint64_t)status, (uint64_t)in_byte(ATA_ERROR));
+                (void)reset_drive(); // so the next command starts clean
+                return false;
+            }
+            in_words(ATA_DATA, out, WORDS_PER_SECTOR);
+            out += ATA_SECTOR_SIZE;
+        }
+        lba += batch;
+        count -= batch;
+    }
+    return true;
+}

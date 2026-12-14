@@ -34,12 +34,6 @@ static uint64_t memory_end;
 // Store total size of memory available in system.
 static uint64_t total_mem;
 
-// The loader copied the boot disk here (kernel virtual addresses). These
-// pages hold the file system, so they are never handed out by kalloc().
-static uint64_t ramdisk_vstart;
-static uint64_t ramdisk_vend; // rounded up to a whole page
-static uint64_t ramdisk_size; // bytes the loader copied
-
 extern char end;
 
 // We need to get the available memory map from the BIOS
@@ -54,10 +48,6 @@ void init_memory(void)
 
     // Make sure number of memory regions is less than fifty.
     ASSERT(count <= E820_MAX_ENTRIES);
-
-    ramdisk_size = (uint64_t)info->ramdisk_sectors * SECTOR_SIZE;
-    ramdisk_vstart = P2V(RAMDISK_BASE);
-    ramdisk_vend = P2V(PA_UP(RAMDISK_BASE + ramdisk_size));
 
     for (uint32_t i = 0; i < count; i++) {
         if (mem_map[i].type == 1) {
@@ -84,11 +74,6 @@ void init_memory(void)
     }
 
     printk("Total memory = %uMB\n", total_mem/1024/1024);
-    // The kernel maps everything up to memory_end, so make sure that
-    // includes the ramdisk even if it sits above the last free page.
-    if (ramdisk_vend > memory_end) {
-        memory_end = ramdisk_vend;
-    }
     printk("Memory end = %x\n", memory_end);
 
 }
@@ -98,21 +83,11 @@ uint64_t get_total_mem(void)
     return total_mem / 1024 / 1024;
 }
 
-uint64_t get_ramdisk_size(void)
-{
-    return ramdisk_size;
-}
-
-static bool overlaps_ramdisk(uint64_t page)
-{
-    return page < ramdisk_vend && page + PAGE_SIZE > ramdisk_vstart;
-}
-
 // free_region adds the whole 2MB pages of a usable region to the free list.
 static void free_region(uint64_t v, uint64_t e)
 {
     for (uint64_t start = PA_UP(v); start+PAGE_SIZE <= e; start += PAGE_SIZE) {
-        if (start+PAGE_SIZE <= MAX_ADDR && !overlaps_ramdisk(start)) {
+        if (start+PAGE_SIZE <= MAX_ADDR) {
             kfree(start);
             if (start + PAGE_SIZE > memory_end) {
                 memory_end = start + PAGE_SIZE;
@@ -292,7 +267,11 @@ void init_kvm(void)
 {
     // Remap kernel
     uint64_t page_map = setup_kvm();
-    ASSERT(page_map != 0);
+
+    if (page_map == 0) {
+        printk("[FATAL] Not enough memory for the kernel page tables\n");
+        ASSERT(0);
+    }
     // Set CR3 with new mapping.
     switch_vm(page_map);
     printk("Memory Manager initialized...\n");

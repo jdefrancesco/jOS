@@ -1,7 +1,7 @@
 #ifndef _FILE_H
 #define _FILE_H
 
-// file - file descriptors over the read-only FAT16 ramdisk.
+// file - file descriptors over the read-only FAT16 boot disk (via ATA).
 //
 // Each process has MAX_FDS descriptor slots pointing at shared open-file
 // descriptions (struct file_t), which hold the read position. fork() shares

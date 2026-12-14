@@ -164,6 +164,13 @@ static void init_idle_process(void)
     pc.curr_process = idle;
 }
 
+// Boot cannot go on without init, so say why instead of a bare assertion.
+static void __attribute__((noreturn)) fail_init_out_of_memory(void)
+{
+    printk("[FATAL] Not enough memory to start %s\n", INIT_PATH);
+    ASSERT(0);
+}
+
 // PID 1 is loaded from the boot disk.
 static void init_user_process(void)
 {
@@ -172,9 +179,13 @@ static void init_user_process(void)
     bool has_args;
     uint8_t *image;
 
-    ASSERT(proc != NULL);
+    if (proc == NULL) {
+        fail_init_out_of_memory();
+    }
     image = setup_uvm(proc->page_map);
-    ASSERT(image != NULL);
+    if (image == NULL) {
+        fail_init_out_of_memory();
+    }
 
     if (file_load(INIT_PATH, image, USER_IMAGE_MAX) <= 0) {
         printk("[FATAL] Cannot load %s from the boot disk\n", INIT_PATH);

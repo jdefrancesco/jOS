@@ -5,6 +5,8 @@ global memcpy
 global memmove
 global memcmp
 global out_byte
+global in_byte
+global in_words
 
 memset:
 	cld
@@ -50,4 +52,20 @@ out_byte:
 	mov rdx, rdi
 	mov rax, rsi
 	out dx, al
+	ret
+
+; uint8_t in_byte(uint16_t port (rdi))
+in_byte:
+	mov rdx, rdi
+	in al, dx
+	ret
+
+; void in_words(uint16_t port (rdi), void *buffer (rsi), uint32_t count (edx))
+; Read count 16-bit words from port into buffer.
+in_words:
+	mov ecx, edx
+	mov rdx, rdi
+	mov rdi, rsi
+	cld
+	rep insw
 	ret

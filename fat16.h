@@ -1,16 +1,19 @@
 #ifndef _FAT16_H
 #define _FAT16_H
 
-// fat16 - read-only FAT16 parsing over a disk image held in memory.
+// fat16 - read-only FAT16 on an MBR-partitioned disk, read sector by sector
+// through a caller-supplied function (the ATA driver, or a fake in tests).
 //
 // Shared by the stage 2 loader, the kernel and the host unit tests, so it
 // depends on nothing but <stdint.h>/<stdbool.h>. Every value read from the
-// image is treated as untrusted and bounds-checked against the image size.
+// disk is treated as untrusted and bounds-checked against the disk size.
 
 #include <stdint.h>
 #include <stdbool.h>
 
+#define FAT16_SECTOR_SIZE 512
 #define FAT16_NOT_FOUND (-1)
+#define FAT16_IO_ERROR (-2)
 // "NAME.EXT" plus the terminating NUL.
 #define FAT16_PRINT_NAME_LEN 13
 
@@ -57,37 +60,58 @@ struct fat16_dir_entry_t {
     uint32_t file_size;
 } __attribute__((packed));
 
-// A mounted volume: pointers into the in-memory image, all validated.
-struct fat16_volume_t {
-    const uint16_t *fat;
-    const struct fat16_dir_entry_t *root;
-    const uint8_t *data;        // first byte of cluster 2
-    uint32_t root_count;
-    uint32_t cluster_size;      // bytes
-    uint32_t cluster_count;     // usable data clusters (2 .. cluster_count+1)
+// Read count sectors starting at lba into buffer. Returns false on error.
+typedef bool (*fat16_read_fn)(uint32_t lba, uint32_t count, void *buffer);
+
+struct fat16_disk_t {
+    fat16_read_fn read;
+    uint32_t sector_count; // the volume never reads at or beyond this
 };
 
-// Mount the first partition of an MBR-partitioned disk image of disk_size bytes.
-bool fat16_mount(struct fat16_volume_t *vol, const uint8_t *disk, uint64_t disk_size);
+// The last sector read for one purpose.
+struct fat16_sector_cache_t {
+    bool valid;
+    uint32_t lba;
+    uint8_t data[FAT16_SECTOR_SIZE];
+};
+
+// A mounted volume. Sector numbers are absolute LBAs on the disk, all
+// validated against its size at mount.
+struct fat16_volume_t {
+    struct fat16_disk_t disk;
+    uint32_t fat_lba;
+    uint32_t root_lba;
+    uint32_t data_lba;            // first sector of cluster 2
+    uint32_t root_count;
+    uint32_t sectors_per_cluster;
+    uint32_t cluster_size;        // bytes
+    uint32_t cluster_count;       // usable data clusters (2 .. cluster_count+1)
+    struct fat16_sector_cache_t fat_cache;
+    struct fat16_sector_cache_t data_cache; // directory and partial data sectors
+};
+
+// Mount the first partition of an MBR-partitioned disk.
+bool fat16_mount(struct fat16_volume_t *vol, const struct fat16_disk_t *disk);
 
 // Root directory index of the regular file named by path ("ls", "kernel.bin"),
-// matched case-insensitively, or FAT16_NOT_FOUND.
-int32_t fat16_find(const struct fat16_volume_t *vol, const char *path);
+// matched case-insensitively, or FAT16_NOT_FOUND, or FAT16_IO_ERROR.
+int32_t fat16_find(struct fat16_volume_t *vol, const char *path);
 
-// Root directory entry at index, or NULL if out of range.
-const struct fat16_dir_entry_t *fat16_entry(const struct fat16_volume_t *vol, uint32_t index);
+// Copy the root directory entry at index into out. False if index is out of
+// range or the disk fails.
+bool fat16_entry(struct fat16_volume_t *vol, uint32_t index, struct fat16_dir_entry_t *out);
 
 // Index of the first listable entry (file or directory) at or after start,
-// or FAT16_NOT_FOUND when there are no more.
-int32_t fat16_next_entry(const struct fat16_volume_t *vol, uint32_t start);
+// or FAT16_NOT_FOUND when there are no more, or FAT16_IO_ERROR.
+int32_t fat16_next_entry(struct fat16_volume_t *vol, uint32_t start);
 
 // True for an in-use regular file entry.
 bool fat16_is_file(const struct fat16_dir_entry_t *entry);
 
 // Copy up to size bytes of the file starting at offset into buf.
 // Returns the number of bytes copied (0 at or past end of file), or -1 if
-// the entry's cluster chain is corrupt.
-int64_t fat16_read(const struct fat16_volume_t *vol, const struct fat16_dir_entry_t *entry,
+// the entry's cluster chain is corrupt or the disk fails.
+int64_t fat16_read(struct fat16_volume_t *vol, const struct fat16_dir_entry_t *entry,
                    uint32_t offset, void *buf, uint32_t size);
 
 // Write the entry's name as "NAME.EXT" (or "NAME") into out.

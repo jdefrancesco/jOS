@@ -1,4 +1,5 @@
 #include "keyboard.h"
+#include "klib.h"
 #include "print.h"
 #include "process.h"
 

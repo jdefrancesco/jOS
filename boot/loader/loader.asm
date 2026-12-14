@@ -1,11 +1,10 @@
 ; loader.asm - jOS stage 2 boot loader.
 ;
-; 1. Check the CPU (long mode + 1 GiB pages), collect the E820 memory map.
-; 2. Copy the whole disk into RAM at RAMDISK_BASE through "unreal mode"
-;    (real mode with a 4 GiB data segment limit) so the kernel can read the
-;    FAT16 partition from memory without a disk driver.
-; 3. Switch to long mode and run the C stage (entry.asm/main.c) that is
-;    appended to this binary; it loads KERNEL.BIN from the ramdisk.
+; 1. Check the CPU (long mode + 1 GiB pages), collect the E820 memory map
+;    and enable A20.
+; 2. Switch to long mode and run the C stage (entry.asm/main.c) that is
+;    appended to this binary; it reads KERNEL.BIN from the FAT16 partition
+;    with the ATA driver.
 [BITS 16]
 [ORG 0x7e00]
 
@@ -13,11 +12,9 @@
 
 ;============== Physical Memory Map ==============
 ;
-; [ Ramdisk           ] - RAMDISK_BASE (16 MiB) .. + disk size
 ; [ Kernel            ] - 0x200000   (loaded from KERNEL.BIN by the C stage)
 ; [ Loader C stage    ] - 0x100000   (copied from the end of this binary)
 ; [ Boot page tables  ] - 0x70000 .. 0x73fff
-; [ Disk bounce buffer] - 0x60000 .. 0x6c7ff
 ; [ Boot info / E820  ] - 0x20000
 ; [ Loader            ] - 0x7e00 .. 0xfa00
 ; [ Boot              ] - 0x7c00
@@ -28,20 +25,12 @@
 %define E820_SIGNATURE   0x534d4150
 %define E820_ENTRY_SIZE  20
 %define E820_MAX_ENTRIES 50
-%define E820_TYPE_RAM    1
-%define MBR_PART0        (0x7c00 + 0x1be)
-%define BOUNCE_SEG       0x6000       ; BIOS reads land at 0x60000
-%define BOUNCE_ADDR      0x60000
-%define READ_CHUNK       100          ; sectors per BIOS read (< 64 KiB)
 %define PML4_ADDR        0x70000
 %define C_STAGE_ADDR     0x100000
 %define C_STAGE_VADDR    0xffff800000100000
 
 start:
-    mov [DriveId], dl ; dl set from boot.asm
-
     call check_cpu
-    call read_disk_size
     call get_memory_map
     call check_a20
 
@@ -50,7 +39,6 @@ set_vid_mode:
     mov ax, 3 ; Setup text mode
     int 0x10
 
-    call load_ramdisk
     jmp enter_protected_mode
 
 ;------------------------------------------------------------------
@@ -76,30 +64,12 @@ check_cpu:
     jmp fail
 
 ;------------------------------------------------------------------
-; read_disk_size: disk size = end of partition 0 in the MBR at 0x7c00.
-;------------------------------------------------------------------
-read_disk_size:
-    mov eax, [MBR_PART0 + 8]   ; start LBA
-    add eax, [MBR_PART0 + 12]  ; + sector count
-    jc .fail
-    cmp eax, RAMDISK_MAX_SECTORS
-    ja .fail
-    mov [DiskSectors], eax
-    ret
-.fail:
-    mov si, MsgPartition
-    jmp fail
-
-;------------------------------------------------------------------
-; get_memory_map: E820 into the boot info block; also checks that a
-; usable region covers [RAMDISK_BASE, RAMDISK_BASE + disk size).
+; get_memory_map: E820 into the boot info block.
 ;------------------------------------------------------------------
 get_memory_map:
     push es
     mov ax, BOOT_INFO_SEG
     mov es, ax
-    mov eax, [DiskSectors]
-    mov [es:BI_RAMDISK_SECTORS], eax
     mov dword[es:BI_E820_COUNT], 0
     mov di, BI_E820_ENTRIES
     xor ebx, ebx
@@ -113,7 +83,6 @@ get_memory_map:
     cmp eax, E820_SIGNATURE
     jne .fail
 
-    call check_ramdisk_region
     add di, E820_ENTRY_SIZE
     inc dword[es:BI_E820_COUNT]
     cmp dword[es:BI_E820_COUNT], E820_MAX_ENTRIES
@@ -129,39 +98,11 @@ get_memory_map:
 
 .done:
     pop es
-    cmp byte[RamdiskFits], 1
-    jne .no_room
     ret
-.no_room:
-    mov si, MsgMemory
-    jmp fail
 .fail:
     pop es
     mov si, MsgE820
     jmp fail
-
-; es:di -> E820 entry {base:8, length:8, type:4}
-check_ramdisk_region:
-    cmp dword[es:di+16], E820_TYPE_RAM
-    jne .no
-    cmp dword[es:di+4], 0          ; base above 4 GiB
-    jne .no
-    mov eax, [es:di]               ; base
-    cmp eax, RAMDISK_BASE
-    ja .no
-    cmp dword[es:di+12], 0         ; length of 4 GiB or more
-    jne .yes
-    add eax, [es:di+8]             ; region end
-    jc .yes
-    mov edx, [DiskSectors]
-    shl edx, 9
-    add edx, RAMDISK_BASE          ; ramdisk end
-    cmp eax, edx
-    jb .no
-.yes:
-    mov byte[RamdiskFits], 1
-.no:
-    ret
 
 ;------------------------------------------------------------------
 ; check_a20: make sure 0x107c00 does not alias 0x7c00; try the fast
@@ -194,89 +135,6 @@ a20_aliases:
     mov word[ds:0x7c00], 0xb200
     cmp word[es:0x7c10], 0xb200
 .done:
-    ret
-
-;------------------------------------------------------------------
-; load_ramdisk: copy LBA 0 .. DiskSectors-1 to RAMDISK_BASE.
-;------------------------------------------------------------------
-load_ramdisk:
-    mov dword[ReadLba], 0
-    mov dword[CopyDest], RAMDISK_BASE
-.loop:
-    mov eax, [DiskSectors]
-    sub eax, [ReadLba]
-    jz .done
-    cmp eax, READ_CHUNK
-    jbe .count_ok
-    mov eax, READ_CHUNK
-.count_ok:
-    mov [ReadCount], ax
-    call read_sectors
-    ; The BIOS may have switched modes and reset our segment limits.
-    ; Keep interrupts off until the copy is done so no handler can either.
-    call enter_unreal
-    call copy_bounce_buffer
-    sti
-    movzx eax, word[ReadCount]
-    add [ReadLba], eax
-    jmp .loop
-.done:
-    ret
-
-read_sectors:
-    mov si, ReadPacket
-    mov word[si], 0x10
-    mov ax, [ReadCount]
-    mov [si+2], ax
-    mov word[si+4], 0
-    mov word[si+6], BOUNCE_SEG
-    mov eax, [ReadLba]
-    mov [si+8], eax
-    mov dword[si+0xc], 0
-    mov dl, [DriveId]
-    mov ah, 0x42 ; We wan't to use disk extension service
-    int 0x13
-    jc .fail
-    ret
-.fail:
-    mov si, MsgDisk
-    jmp fail
-
-; Copy ReadCount sectors from the bounce buffer to CopyDest (above 1 MiB).
-copy_bounce_buffer:
-    movzx ecx, word[ReadCount]
-    shl ecx, 7                     ; sectors * 512 / 4 dwords
-    mov esi, BOUNCE_ADDR
-    mov edi, [CopyDest]
-.copy:
-    mov eax, [fs:esi]
-    mov [fs:edi], eax
-    add esi, 4
-    add edi, 4
-    dec ecx
-    jnz .copy
-    mov [CopyDest], edi
-    ret
-
-; Load fs with the flat 4 GiB data descriptor in protected mode, then drop
-; back to real mode. fs keeps the cached 4 GiB limit with base 0.
-; Returns with interrupts disabled.
-enter_unreal:
-    cli
-    push eax
-    push bx
-    lgdt [gdt_32_ptr]
-    mov eax, cr0
-    or al, 1
-    mov cr0, eax
-    mov bx, 0x10
-    mov fs, bx
-    and al, 0xfe
-    mov cr0, eax
-    xor bx, bx
-    mov fs, bx
-    pop bx
-    pop eax
     ret
 
 ;------------------------------------------------------------------
@@ -401,20 +259,9 @@ lm_end:
     jmp lm_end
 
 
-DriveId: db 0
-RamdiskFits: db 0
-ReadCount: dw 0
-DiskSectors: dd 0
-ReadLba: dd 0
-CopyDest: dd 0
-ReadPacket: times 16 db 0
-
 MsgCpu:       db "jOS loader: CPU lacks long mode or 1 GiB pages", 0
-MsgPartition: db "jOS loader: bad partition table", 0
 MsgE820:      db "jOS loader: E820 memory map unavailable", 0
-MsgMemory:    db "jOS loader: not enough RAM for the ramdisk", 0
 MsgA20:       db "jOS loader: cannot enable A20", 0
-MsgDisk:      db "jOS loader: disk read error", 0
 
 gdt_32:
     dq 0

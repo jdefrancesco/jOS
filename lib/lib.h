@@ -65,8 +65,8 @@ int forku(void);
 // first entry is, by convention, the program name; the new program gets it
 // as main(int argc, char *argv[]). Only returns (-1) on failure.
 int execu(const char *path, char *const argv[]);
-// Fill entry starting at cursor (0 to begin). Returns the next cursor, or 0
-// when there are no more entries.
+// Fill entry starting at cursor (0 to begin). Returns the next cursor, 0
+// when there are no more entries, or -1 if the disk fails.
 int readdiru(int cursor, struct dirent_t *entry);
 
 // Memset functions for userspace...

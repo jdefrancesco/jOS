@@ -7,7 +7,6 @@
 #include <stdint.h>
 
 #define BOOT_INFO_ADDR    0x20000
-#define RAMDISK_BASE      0x1000000
 #define KERNEL_LOAD_ADDR  0x200000
 #define KERNEL_MAX_SIZE   0x100000
 #define KERNEL_FILE       "KERNEL.BIN"
@@ -24,7 +23,7 @@ struct e820_t {
 // Written by boot/loader/loader.asm at BOOT_INFO_ADDR.
 struct boot_info_t {
     uint32_t e820_count;
-    uint32_t ramdisk_sectors;
+    uint32_t reserved; // keeps the E820 entries 8-byte aligned
     struct e820_t e820[];
 } __attribute__((packed));
 

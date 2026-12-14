@@ -78,6 +78,5 @@ bool copy_uvm(uint64_t dst_map, uint64_t src_map);
 uint64_t setup_kvm(void);
 void free_vm(uint64_t map);
 uint64_t get_total_mem(void);
-uint64_t get_ramdisk_size(void);
 
 #endif

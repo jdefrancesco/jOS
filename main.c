@@ -26,7 +26,7 @@ void kmain(void)
     init_kvm();
     // Initialize our system call interface.
     init_system_call();
-    // Mount the FAT16 ramdisk the loader left in memory.
+    // Mount the FAT16 partition on the ATA boot disk.
     init_fs();
     // Create the idle process (us) and load INIT from disk.
     init_process();

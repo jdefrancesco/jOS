@@ -18,9 +18,10 @@ int main(void)
 {
     struct dirent_t entry;
     int count = 0;
+    int cursor;
 
     printf("NAME          SIZE\n");
-    for (int cursor = readdiru(0, &entry); cursor > 0; cursor = readdiru(cursor, &entry)) {
+    for (cursor = readdiru(0, &entry); cursor > 0; cursor = readdiru(cursor, &entry)) {
         print_padded(entry.name, NAME_COLUMN_WIDTH);
         if (entry.attributes & ATTR_DIRECTORY) {
             printf("<DIR>\n");
@@ -28,6 +29,10 @@ int main(void)
             printf("%u\n", (uint64_t)entry.size);
         }
         count++;
+    }
+    if (cursor < 0) {
+        printf("ls: error reading the disk\n");
+        return EXIT_FAILURE;
     }
     printf("%d file(s)\n", (int64_t)count);
     return 0;

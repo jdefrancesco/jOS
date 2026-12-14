@@ -42,7 +42,7 @@ all: $(IMAGE)
 # kernel.asm must come first: the loader jumps to the start of the image.
 KERNEL_ASM := kernel.asm trap_asm.asm klib_asm.asm
 KERNEL_C   := main.c trap.c print.c debug.c memory.c process.c syscall.c \
-              klib.c keyboard.c fat16.c file.c exec_args.c
+              klib.c keyboard.c ata.c fat16.c file.c exec_args.c
 KERNEL_OBJS := $(KERNEL_ASM:%.asm=$(BUILD)/kernel/%.o) $(KERNEL_C:%.c=$(BUILD)/kernel/%.o)
 KERNEL_BIN := $(BUILD)/kernel/kernel.bin
 
@@ -63,7 +63,8 @@ $(KERNEL_BIN): $(BUILD)/kernel/kernel.elf
 # ---- boot sector and stage 2 loader -------------------------------------
 # The loader's C stage reuses the kernel's FAT16, printk and mem* objects.
 LOADER_OBJS := $(BUILD)/boot/entry.o $(BUILD)/boot/loader_main.o \
-               $(BUILD)/kernel/fat16.o $(BUILD)/kernel/print.o $(BUILD)/kernel/klib_asm.o
+               $(BUILD)/kernel/ata.o $(BUILD)/kernel/fat16.o $(BUILD)/kernel/print.o \
+               $(BUILD)/kernel/klib_asm.o
 
 $(BUILD)/boot/boot.bin: boot/boot.asm boot/boot.inc
 	@mkdir -p $(@D)
@@ -144,7 +145,7 @@ bochs: $(IMAGE)
 # ---- tests ---------------------------------------------------------------
 FIXTURE := $(BUILD)/test/fixture.img
 # Host unit tests: tests/test_NAME.c exercises NAME.c.
-UNIT_TESTS := fat16 exec_args
+UNIT_TESTS := fat16 exec_args ata
 COV := $(BUILD)/coverage
 COV_CFLAGS := -std=c99 -g -fprofile-instr-generate -fcoverage-mapping
 
@@ -160,11 +161,15 @@ $(COV)/test_%: tests/test_%.c %.c %.h
 	@mkdir -p $(@D)
 	$(HOSTCC) $(COV_CFLAGS) tests/test_$*.c $*.c -o $@
 
+# The ATA test fakes the port I/O and printk that ata.c calls.
+$(BUILD)/test/test_ata $(COV)/test_ata: io.h print.h
+
 test: test-unit test-e2e
 
 test-unit: $(UNIT_TESTS:%=$(BUILD)/test/test_%) $(FIXTURE)
 	$(BUILD)/test/test_fat16 $(FIXTURE)
 	$(BUILD)/test/test_exec_args
+	$(BUILD)/test/test_ata
 	$(PYTHON) tests/test_mkimg.py
 
 test-e2e: $(IMAGE)
@@ -174,8 +179,9 @@ coverage: $(UNIT_TESTS:%=$(COV)/test_%) $(FIXTURE)
 	rm -f $(COV)/*.profraw
 	LLVM_PROFILE_FILE=$(COV)/fat16.profraw $(COV)/test_fat16 $(FIXTURE)
 	LLVM_PROFILE_FILE=$(COV)/exec_args.profraw $(COV)/test_exec_args
+	LLVM_PROFILE_FILE=$(COV)/ata.profraw $(COV)/test_ata
 	xcrun llvm-profdata merge -o $(COV)/unit.profdata $(COV)/*.profraw
-	xcrun llvm-cov report $(COV)/test_fat16 -object $(COV)/test_exec_args \
+	xcrun llvm-cov report $(COV)/test_fat16 -object $(COV)/test_exec_args -object $(COV)/test_ata \
 	    -instr-profile=$(COV)/unit.profdata $(UNIT_TESTS:%=%.c)
 
 clean:
