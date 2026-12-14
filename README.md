@@ -26,9 +26,11 @@ The boot page tables use 1 GiB pages, so QEMU needs `-cpu qemu64,+pdpe1gb`
 (the Makefile passes it). Without it the loader says so and stops.
 
 At the `[jsh ]$` prompt, type the name of any program on the disk followed
-by its arguments (`ls`, `echo hi there`, `cat motd.txt`, ...), `help`, or
-`exit` (init starts a fresh shell). `proctest` is a small process-lifecycle
-check used by the end-to-end tests.
+by its arguments (`ls`, `ps`, `echo hi there`, `cat motd.txt`, ...), `help`,
+or `exit` (init starts a fresh shell). `$?` expands to the exit status of the
+last command: what its `main` returned, 127 if it was not found, or 128 plus
+the CPU exception number if it crashed. `proctest` is a small
+process-lifecycle check used by the end-to-end tests.
 
 ## How it boots
 
@@ -74,15 +76,16 @@ the arguments. Pointers must lie inside the caller's user page.
 
 | # | Call | # | Call |
 | --- | ---- | --- | ---- |
-| 0 | write(buf, len) | 7 | read(fd, buf, len) |
-| 1 | sleep(ticks) | 8 | fsize(fd) |
-| 2 | exit() | 9 | close(fd) |
-| 3 | wait(pid) | 10 | fork() |
-| 4 | keyboard_read() | 11 | exec(path, argv) |
-| 5 | total_memory() | 12 | readdir(cursor, dirent) |
-| 6 | open(path) | | |
+| 0 | write(buf, len) | 8 | fsize(fd) |
+| 1 | sleep(ticks) | 9 | close(fd) |
+| 2 | exit(status) | 10 | fork() |
+| 3 | wait(pid, status) | 11 | exec(path, argv) |
+| 4 | keyboard_read() | 12 | readdir(cursor, dirent) |
+| 5 | total_memory() | 13 | getpid() |
+| 6 | open(path) | 14 | procinfo(cursor, info) |
+| 7 | read(fd, buf, len) | | |
 
 ## TODO
 
-Nearly everything... Next up: more system calls (`getpid`, exit status,
-`ps`), a real disk driver (ATA PIO) instead of the ramdisk, and 4 KiB pages.
+Nearly everything... Next up: a real disk driver (ATA PIO) instead of the
+ramdisk, writable files, and 4 KiB pages.
