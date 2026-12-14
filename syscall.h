@@ -22,6 +22,7 @@ enum syscall_nr_t {
     SYS_PROCINFO = 14,
     SYS_CREATE = 15,
     SYS_REMOVE = 16,
+    SYS_FREE_MEM = 17,
     SYS_COUNT
 };
 

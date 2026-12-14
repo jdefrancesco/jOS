@@ -159,8 +159,8 @@ and then initialises the kernel in this order:
 | Call | What it does | Source |
 | ---- | ------------ | ------ |
 | `init_idt()` | Fills the IDT: CPU exceptions 0-19 (except the reserved 9 and 15), IRQ vectors 32, 33 and 39 (spurious), and the system call gate `0x80` with DPL 3 | [trap.c](../trap.c) |
-| `init_memory()` | Reads the E820 map, puts every free 2 MiB page above the kernel on the free list, prints the map | [memory.c](../memory.c) |
-| `init_kvm()` | Builds the kernel page tables with 2 MiB pages and switches `CR3` to them | [memory.c](../memory.c) |
+| `init_memory()` | Reads the E820 map, puts every free 4 KiB frame above the kernel on the free list, prints the map | [memory.c](../memory.c) |
+| `init_kvm()` | Builds the kernel map (all RAM, 2 MiB pages), which every process shares, and switches `CR3` to it | [memory.c](../memory.c) |
 | `init_system_call()` | Fills the system call table | [syscall.c](../syscall.c) |
 | `init_fs()` | Detects the ATA disk and mounts its FAT16 partition | [file.c](../file.c) |
 | `init_process()` | Turns `kmain` into the idle process (pid 0) and loads `INIT` as pid 1 | [process.c](../process.c) |
@@ -193,11 +193,11 @@ File system: FAT16 on ATA disk, 8064KB
 | `jOS loader: KERNEL.BIN not found` | C stage | The file is not in the root directory |
 | `jOS loader: KERNEL.BIN has an invalid size` | C stage | Empty, or larger than 1 MiB |
 | `jOS loader: KERNEL.BIN is corrupt or unreadable` | C stage | Broken cluster chain or a disk error |
-| `[FATAL] Not enough memory for the kernel page tables` | kernel | Far too little RAM; the e2e tests check this at 8 MiB |
+| `[FATAL] Not enough memory for the kernel page tables` | kernel | No free frame for its 3 tables; no RAM size QEMU boots with gets here |
 | `[FATAL] No ATA disk on the primary bus` | kernel | As for the loader |
 | `[FATAL] Boot disk has no valid FAT16 partition` | kernel | As for the loader |
-| `[FATAL] Not enough memory to start INIT` | kernel | RAM for the kernel but not for a process; checked at 16 MiB ([why](memory.md#what-a-process-costs)) |
-| `[FATAL] Cannot load INIT from the boot disk` | kernel | `INIT` is missing or unreadable |
+| `[FATAL] Not enough memory to start INIT` | kernel | Fewer free frames than the 21 `init` needs; even 3 MiB has plenty ([why](memory.md#what-a-process-costs)) |
+| `[FATAL] Cannot load INIT from the boot disk` | kernel | `INIT` is missing, empty, larger than 1980 KiB or unreadable |
 
 Disk errors also print an `[ata] ...` line first with the drive's status and
 error registers.

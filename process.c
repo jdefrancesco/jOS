@@ -4,6 +4,7 @@
 #include "process.h"
 #include "trap.h"
 #include "memory.h"
+#include "vm.h"
 #include "print.h"
 #include "debug.h"
 #include "file.h"
@@ -20,6 +21,9 @@
 
 extern struct tss_t tss;
 static struct process_t process_table[NUM_PROC];
+// One kernel stack per process slot. The idle process (slot 0) keeps the
+// boot stack, so its entry goes unused.
+static uint8_t kernel_stacks[NUM_PROC][KERNEL_STACK_SIZE] __attribute__((aligned(16)));
 static struct process_control_t pc;
 
 // Next PID to hand out; 0 is the idle process.
@@ -27,7 +31,7 @@ static int next_pid = INIT_PID;
 
 static void set_tss(struct process_t *proc)
 {
-    tss.rsp0 = proc->stack + STACK_SIZE;
+    tss.rsp0 = proc->stack + KERNEL_STACK_SIZE;
 }
 
 static struct process_t* find_unused_process(void)
@@ -97,12 +101,9 @@ static void start_program(struct trap_frame_t *tf, uint8_t *stack_top,
     tf->rsi = (int64_t)argv_va;
 }
 
-// Return a process slot and everything it owns to the free pools.
+// Return a process slot and its memory to the free pools.
 static void release_process(struct process_t *proc)
 {
-    if (proc->stack != 0) {
-        kfree(proc->stack);
-    }
     if (proc->page_map != 0) {
         free_vm(proc->page_map);
     }
@@ -110,8 +111,7 @@ static void release_process(struct process_t *proc)
 }
 
 // Allocate a process with a kernel stack primed to "return" to user mode
-// through trap_return, and its own copy of the kernel page tables. The
-// caller still has to give it user memory.
+// through trap_return. The caller still has to give it a page map.
 static struct process_t *alloc_new_process(int parent)
 {
     struct process_t *proc = find_unused_process();
@@ -124,19 +124,9 @@ static struct process_t *alloc_new_process(int parent)
     proc->state = PROC_INIT;
     proc->pid = next_pid++;
     proc->parent = parent;
-    proc->stack = (uint64_t)kalloc();
-    if (proc->stack == 0) {
-        release_process(proc);
-        return NULL;
-    }
-    proc->page_map = setup_kvm();
-    if (proc->page_map == 0) {
-        release_process(proc);
-        return NULL;
-    }
-
-    memset((void*)proc->stack, 0, STACK_SIZE);
-    stack_top = proc->stack + STACK_SIZE; // Top of stack, grows downward.
+    proc->stack = (uint64_t)kernel_stacks[proc - process_table];
+    memset((void*)proc->stack, 0, KERNEL_STACK_SIZE);
+    stack_top = proc->stack + KERNEL_STACK_SIZE; // Top of stack, grows downward.
 
     // Get base address of trap_frame
     proc->tf = (struct trap_frame_t*)(stack_top - sizeof(struct trap_frame_t));
@@ -160,44 +150,80 @@ static void init_idle_process(void)
     set_name(idle, "idle");
     idle->state = PROC_RUNNING;
     idle->page_map = P2V(read_cr3());
-    idle->stack = BOOT_STACK_TOP - STACK_SIZE;
+    idle->stack = BOOT_STACK_TOP - KERNEL_STACK_SIZE;
     pc.curr_process = idle;
 }
 
-// Boot cannot go on without init, so say why instead of a bare assertion.
-static void __attribute__((noreturn)) fail_init_out_of_memory(void)
+enum load_result_t {
+    LOADED,
+    LOAD_BAD_FILE,  // missing, empty, too big or unreadable
+    LOAD_NO_MEMORY,
+};
+
+// Build a new page map holding the program at path, with args on its
+// stack, and set tf up to enter it. On success *map is the new page map;
+// on failure nothing has changed. CR3 is left as it was found.
+static enum load_result_t load_program(const char *path, const struct exec_args_t *args,
+                                       struct trap_frame_t *tf, uint64_t *map)
 {
-    printk("[FATAL] Not enough memory to start %s\n", INIT_PATH);
-    ASSERT(0);
+    int64_t size = file_stat_size(path);
+    uint64_t caller_map = P2V(read_cr3());
+    uint64_t new_map;
+    bool loaded;
+
+    if (size <= 0 || size > USER_IMAGE_MAX) {
+        return LOAD_BAD_FILE;
+    }
+    new_map = setup_kvm();
+    if (new_map == 0) {
+        return LOAD_NO_MEMORY;
+    }
+    if (!setup_uvm(new_map, (uint64_t)size)) {
+        free_vm(new_map);
+        return LOAD_NO_MEMORY;
+    }
+
+    // Fill the new memory through its own user addresses.
+    switch_vm(new_map);
+    loaded = file_load(path, (void *)USER_BASE, (uint32_t)size) == size;
+    if (loaded) {
+        start_program(tf, (uint8_t *)USER_END, args);
+    }
+    switch_vm(caller_map);
+
+    if (!loaded) {
+        free_vm(new_map);
+        return LOAD_BAD_FILE;
+    }
+    *map = new_map;
+    return LOADED;
 }
 
-// PID 1 is loaded from the boot disk.
+// PID 1 is loaded from the boot disk. Boot cannot go on without it, so
+// say why instead of a bare assertion.
 static void init_user_process(void)
 {
     struct process_t *proc = alloc_new_process(NO_PARENT);
     struct exec_args_t args;
     bool has_args;
-    uint8_t *image;
 
-    if (proc == NULL) {
-        fail_init_out_of_memory();
-    }
-    image = setup_uvm(proc->page_map);
-    if (image == NULL) {
-        fail_init_out_of_memory();
-    }
+    ASSERT(proc != NULL);
+    exec_args_init(&args);
+    has_args = exec_args_push(&args, INIT_PATH);
+    ASSERT(has_args);
 
-    if (file_load(INIT_PATH, image, USER_IMAGE_MAX) <= 0) {
+    switch (load_program(INIT_PATH, &args, proc->tf, &proc->page_map)) {
+    case LOADED:
+        break;
+    case LOAD_NO_MEMORY:
+        printk("[FATAL] Not enough memory to start %s\n", INIT_PATH);
+        ASSERT(0);
+    case LOAD_BAD_FILE:
         printk("[FATAL] Cannot load %s from the boot disk\n", INIT_PATH);
         ASSERT(0);
     }
     // Every process inherits these from init through fork.
     file_open_console(proc);
-    exec_args_init(&args);
-    has_args = exec_args_push(&args, INIT_PATH);
-    ASSERT(has_args);
-    // init's page is not mapped yet, so write its stack through the kernel.
-    start_program(proc->tf, image + PAGE_SIZE, &args);
     set_name(proc, INIT_PATH);
 
     proc->state = PROC_READY;
@@ -369,7 +395,8 @@ int fork(void)
     if (child == NULL) {
         return -1;
     }
-    if (!copy_uvm(child->page_map, parent->page_map)) {
+    child->page_map = setup_kvm();
+    if (child->page_map == 0 || !copy_uvm(child->page_map, parent->page_map)) {
         release_process(child);
         return -1;
     }
@@ -385,26 +412,23 @@ int fork(void)
 }
 
 // Replace the current program with the file at path, passing it args (both
-// already copied into kernel memory). Returns -1, leaving the caller
-// untouched, if the file does not exist or cannot fit; on success the
-// process starts over at USER_BASE when the system call returns.
+// already copied into kernel memory). The new program gets fresh memory
+// before the old memory is freed, so on any failure (no such file, too
+// big, unreadable, out of memory) exec returns -1 and the caller carries
+// on untouched. On success the process starts over at USER_BASE when the
+// system call returns.
 int exec(const char *path, const struct exec_args_t *args)
 {
     struct process_t *process = pc.curr_process;
-    int64_t size = file_stat_size(path);
+    uint64_t old_map = process->page_map;
+    uint64_t new_map;
 
-    if (size <= 0 || size > USER_IMAGE_MAX) {
+    if (load_program(path, args, process->tf, &new_map) != LOADED) {
         return -1;
     }
-
-    // The old image is gone from here on; a failed load can only exit.
-    memset((void *)USER_BASE, 0, PAGE_SIZE);
-    if (file_load(path, (void *)USER_BASE, USER_IMAGE_MAX) != size) {
-        printk("[exec] %s is corrupt\n", path);
-        exit(EXIT_NOT_EXECUTABLE);
-    }
-
-    start_program(process->tf, (uint8_t *)USER_END, args);
+    process->page_map = new_map;
+    switch_vm(new_map);
+    free_vm(old_map);
     set_name(process, path);
     return 0;
 }

@@ -5,8 +5,8 @@
 | Command | Runs | Time |
 | ------- | ---- | ---- |
 | `make test-unit` | The host unit tests and the image builder tests | ~1 s |
-| `make test-e2e` | Builds the image, boots it in QEMU and drives the shell | ~80 s |
-| `make test` | Both | ~80 s |
+| `make test-e2e` | Builds the image, boots it in QEMU and drives the shell | ~50 s |
+| `make test` | Both | ~50 s |
 | `make coverage` | The unit tests again with clang coverage, and a per-file report | a few s |
 
 `make coverage` uses `xcrun llvm-cov`, so it runs on macOS only. The other
@@ -26,18 +26,20 @@ targets need only a host C compiler, Python 3 and QEMU.
 | [tests/test_fat16_write.c](../tests/test_fat16_write.c) | C on the host, then `fsck` | `fat16_write.c`: creating, writing, emptying and removing files, full disk and directory, bad requests, and a failed disk read or write at every step of each operation |
 | [tests/test_ata.c](../tests/test_ata.c) | C on the host | `ata.c` against a simulated drive: IDENTIFY, reads and writes, batching, cache flushes, bounds, errors, hangs and resets |
 | [tests/test_exec_args.c](../tests/test_exec_args.c) | C on the host | `exec_args.c`: argument limits and the stack layout `main` sees |
+| [tests/test_vm.c](../tests/test_vm.c) | C on the host | `vm.c`: the kernel map's 2 MiB pages, the shared kernel half, the user layout and its guard page, user pointer checks, fork's copy, freeing, and running out of memory at every allocation |
 | [tests/test_mkimg.py](../tests/test_mkimg.py) | Python `unittest` | `tools/mkimg.py`: 8.3 names, CHS encoding, image layout and FAT16 sizing, rejected inputs |
-| [tests/test_e2e.py](../tests/test_e2e.py) | Python + QEMU, then `fsck` | The whole system through the shell: boot, every program, process life cycle, exit statuses, `>` and `rm`, the file calls (through `filetest`), files surviving a reboot, low-memory and CPU-feature failures |
+| [tests/test_e2e.py](../tests/test_e2e.py) | Python + QEMU, then `fsck` | The whole system through the shell: boot, every program, process life cycle, exit statuses, `>` and `rm`, the file calls (through `filetest`), process memory (through `memtest`), files surviving a reboot, running in 3 MiB of RAM, and a CPU without the features the loader needs |
 
 The C tests are built with `-fsanitize=address,undefined`, so a buffer
 overrun or undefined behaviour fails the run even when the checks pass.
-Line coverage of `fat16.c`, `fat16_write.c`, `ata.c` and `exec_args.c` is
-about 97%.
+Line coverage of `fat16.c`, `fat16_write.c`, `ata.c`, `exec_args.c` and
+`vm.c` is about 97%.
 
 ### Why kernel code can run on the host
 
-`fat16.c`, `fat16_write.c`, `ata.c` and `exec_args.c` avoid the kernel's
-headers, so a normal compiler can build them:
+`fat16.c`, `fat16_write.c`, `ata.c`, `exec_args.c` and `vm.c` avoid the
+kernel's headers that clash with the C library, so a normal compiler can
+build them:
 
 - **`fat16.c`** depends only on `<stdint.h>` and `<stdbool.h>`, and reads
   sectors through a callback. The test passes a fake disk, a byte array
@@ -80,6 +82,19 @@ headers, so a normal compiler can build them:
   The test then checks what the driver did: commands issued, batch sizes,
   flushes, resets, ignored writes and messages printed.
 - **`exec_args.c`** is pure computation on buffers.
+- **`vm.c`** takes only constants from `memory.h` and `ASSERT` from
+  `debug.h`, and zeroes and copies pages with its own loops rather than
+  `klib.h`. The test defines `kalloc`, `kfree` and `error_check` itself.
+  Its frames come from a static arena that:
+  - fills each new frame with garbage, so a missing zeroing shows;
+  - rejects a free of anything it did not hand out, or of a frame twice;
+  - counts the frames out, so leaks show;
+  - can be told to fail after any number of allocations.
+
+  Host pointers stand in for kernel addresses: `P2V` and `V2P` are plain
+  unsigned arithmetic, so the page tables hold "physical" addresses that
+  convert straight back to the arena. The test reads the tables with its
+  own walker rather than `vm.c`'s.
 
 ### The QEMU harness
 

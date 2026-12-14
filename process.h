@@ -56,7 +56,9 @@ struct tss_t {
     uint16_t iopb;
 }__attribute__((packed));
 
-#define STACK_SIZE (2*1024*1024)
+// Each process's kernel stack. The deepest system call path needs about
+// 3 KiB (printk alone takes 1.3 KiB), so this leaves a wide margin.
+#define KERNEL_STACK_SIZE (16 * 1024)
 // For now only can have 10 processes heh.
 #define NUM_PROC 10
 #define PROC_UNUSED 0
@@ -76,7 +78,6 @@ struct procinfo_t {
 };
 
 // Exit statuses the kernel chooses itself, following shell conventions.
-#define EXIT_NOT_EXECUTABLE 126
 #define EXIT_FAULT_BASE 128 // + the CPU exception vector, like a fatal signal
 
 #define IDLE_PID 0

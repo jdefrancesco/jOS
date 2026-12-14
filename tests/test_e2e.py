@@ -22,7 +22,7 @@ REPEATED_RUNS = 25  # well past NUM_PROC, so leaked processes would show up
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 # Every file on the disk, in the order the Makefile adds them.
 DISK_FILES = ["KERNEL.BIN", "INIT", "SH", "LS", "TOTALMEM", "PROCTEST", "ECHO", "CAT", "PS", "RM",
-              "FILETEST", "MOTD.TXT"]
+              "FILETEST", "MEMTEST", "MOTD.TXT"]
 PROCTEST_OUTPUT = [
     "exec too many args: -1",
     "exec args too long: -1",
@@ -44,6 +44,18 @@ FILETEST_OUTPUT = [
     "bad requests: ok",
     "create needs a free fd: ok",
 ]
+MEMTEST_OUTPUT = [
+    "bss is zeroed: ok",
+    "data is initialized: ok",
+    "fork copies memory: ok",
+    "guard page faults: ok",
+    "stack overflow faults: ok",
+    "system calls reject the gap: ok",
+    "fork fails cleanly: ok",
+    "nothing leaks: ok",
+]
+# The kernel's report of a child memtest kills on purpose with a page fault.
+FAULT_REPORT = "[Usermode] TrapNo: 14"
 MAX_ARGS = 16  # EXEC_MAX_ARGS in exec_args.h
 LS_NAME_WIDTH = 14  # NAME_COLUMN_WIDTH in user/ls/main.c
 SECTOR_SIZE = 512
@@ -55,6 +67,15 @@ with open(os.path.join(ROOT, "rootfs", "motd.txt"), encoding="ascii") as motd_fi
 
 def boot(memory_mb: int = 1024, cpu: str = CPU) -> QemuVM:
     return QemuVM(IMAGE, memory_mb=memory_mb, cpu=cpu)
+
+
+def check_memtest(test: unittest.TestCase, vm: QemuVM) -> None:
+    """Run memtest: every check passes, and its two faulting children are reported."""
+    output = vm.run_command("memtest")
+    kernel_lines = [line for line in output if line.startswith(("[Usermode]", "RIP:"))]
+    test.assertEqual([line for line in output if line not in kernel_lines], MEMTEST_OUTPUT)
+    test.assertEqual([line for line in kernel_lines if line.startswith("[Usermode]")],
+                     [FAULT_REPORT, FAULT_REPORT])
 
 
 def read_partition(image: str) -> bytes:
@@ -242,21 +263,19 @@ class ShellTest(unittest.TestCase):
     def test_file_system_calls(self) -> None:
         self.assertEqual(self.vm.run_command("filetest"), FILETEST_OUTPUT)
 
+    def test_process_memory(self) -> None:
+        check_memtest(self, self.vm)
+
 
 class BootEnvironmentTest(unittest.TestCase):
-    def test_boots_with_little_ram(self) -> None:
-        with boot(memory_mb=64) as vm:
+    def test_runs_in_the_least_ram_qemu_boots_with(self) -> None:
+        # 3 MiB leaves under 1 MiB above the kernel: room for a few
+        # processes, so memtest's fork check runs out of memory, not slots.
+        with boot(memory_mb=3) as vm:
             vm.wait_for_prompt(timeout=BOOT_TIMEOUT_S)
-            self.assertEqual(vm.run_command("totalmem"), ["Total memory: 63MB"])
-
-    def test_kernel_reports_too_little_ram_to_start_init(self) -> None:
-        with boot(memory_mb=16) as vm:
-            vm.wait_for("[FATAL] Not enough memory to start INIT", timeout=BOOT_TIMEOUT_S)
-
-    def test_kernel_reports_too_little_ram_for_its_page_tables(self) -> None:
-        with boot(memory_mb=8) as vm:
-            vm.wait_for("[FATAL] Not enough memory for the kernel page tables",
-                        timeout=BOOT_TIMEOUT_S)
+            self.assertEqual(vm.run_command("totalmem"), ["Total memory: 2MB"])
+            check_memtest(self, vm)
+            self.assertEqual(vm.run_command("cat motd.txt"), MOTD)
 
     def test_loader_reports_missing_cpu_features(self) -> None:
         with boot(cpu="qemu64") as vm:

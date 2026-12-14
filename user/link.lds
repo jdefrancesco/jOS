@@ -9,19 +9,22 @@ SECTIONS
         *(.text .text.*)
     }
 
+    /* -mcmodel=large puts objects over 64 KiB in .lrodata, .ldata and
+       .lbss, so each is listed with its small counterpart. */
     .rodata : {
         *(.rodata .rodata.*)
+        *(.lrodata .lrodata.*)
     }
 
+    /* exec maps exactly the file, so .bss goes into the flat binary as
+       zeros instead of a section of its own. */
     . = ALIGN(16);
     .data : {
         *(.data .data.*)
-    }
-
-    /* Not in the flat binary; exec() zeroes the whole user page instead. */
-    .bss : {
+        *(.ldata .ldata.*)
         *(.bss .bss.*)
         *(COMMON)
+        *(.lbss .lbss.*)
     }
 
     /DISCARD/ : {

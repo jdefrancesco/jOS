@@ -1,43 +1,37 @@
+// memory.c - the physical frame allocator and the kernel's address space.
+//
+// init_memory puts every 4 KiB frame of usable RAM above the kernel and
+// below 1 GiB on a free list. init_kvm then maps all of that RAM at
+// KERN_BASE with 2 MiB pages. That kernel map is built once: every process's
+// page map shares it (see vm.c).
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
 
 #include "klib.h"
 #include "memory.h"
+#include "vm.h"
 #include "print.h"
 #include "debug.h"
 
-/* 
- *  Virtual Memory Layout
- * [============]  
- * [            ]
- * [            ]
- * [KERNEL SPACE] 0xFFFF800000000000
- * [------------]
- * [ Non-Canon  ]                       Our kernel lives here initially, and then is remapped
- * [            ]                       to HIGH_MEM at VA shown in diagram to left. Note
- * [            ]                       our kernel is using 2MiB pages which it has stored in a list.
- * [------------]                       [==============]
- * [            ]                       [ Phys. Mem 1GB]
- * [ USER SPACE ]                       [              ]
- * [============]                       [==============]
- */
+#define E820_USABLE 1
 
-// Free a memory region.
 static void free_region(uint64_t v, uint64_t e);
-static PD find_pdpt_entry(uint64_t map, uint64_t v, int alloc, uint32_t attribute);
 
 static struct free_mem_region_t free_mem_region[E820_MAX_ENTRIES];
 static struct page_t free_memory;
+// End of the highest free frame, as a kernel virtual address.
 static uint64_t memory_end;
-
-// Store total size of memory available in system.
+// Bytes of usable RAM, and frames on the free list.
 static uint64_t total_mem;
+static uint64_t free_frames;
+// The page map holding only the kernel half, which every process shares.
+static uint64_t kernel_map;
 
 extern char end;
 
-// We need to get the available memory map from the BIOS
-// We will break up kernel into 2MB phys pages.
+// Read the memory map the loader got from the BIOS and free every frame
+// the kernel may use.
 void init_memory(void)
 {
     const struct boot_info_t *info = (const struct boot_info_t *)P2V(BOOT_INFO_ADDR);
@@ -50,7 +44,7 @@ void init_memory(void)
     ASSERT(count <= E820_MAX_ENTRIES);
 
     for (uint32_t i = 0; i < count; i++) {
-        if (mem_map[i].type == 1) {
+        if (mem_map[i].type == E820_USABLE) {
             free_mem_region[free_region_count].address = mem_map[i].address;
             free_mem_region[free_region_count].length = mem_map[i].length;
             total_mem += mem_map[i].length;
@@ -75,7 +69,6 @@ void init_memory(void)
 
     printk("Total memory = %uMB\n", total_mem/1024/1024);
     printk("Memory end = %x\n", memory_end);
-
 }
 
 uint64_t get_total_mem(void)
@@ -83,160 +76,51 @@ uint64_t get_total_mem(void)
     return total_mem / 1024 / 1024;
 }
 
-// free_region adds the whole 2MB pages of a usable region to the free list.
+uint64_t get_free_mem(void)
+{
+    return free_frames * PAGE_SIZE;
+}
+
+// Free the whole frames of a usable region that lie below MAX_ADDR.
 static void free_region(uint64_t v, uint64_t e)
 {
-    for (uint64_t start = PA_UP(v); start+PAGE_SIZE <= e; start += PAGE_SIZE) {
-        if (start+PAGE_SIZE <= MAX_ADDR) {
-            kfree(start);
-            if (start + PAGE_SIZE > memory_end) {
-                memory_end = start + PAGE_SIZE;
-            }
+    uint64_t limit = e < MAX_ADDR ? e : MAX_ADDR;
+
+    for (uint64_t frame = PAGE_UP(v); frame + PAGE_SIZE <= limit; frame += PAGE_SIZE) {
+        kfree(frame);
+        if (frame + PAGE_SIZE > memory_end) {
+            memory_end = frame + PAGE_SIZE;
         }
     }
 }
 
-void free_pages(uint64_t map, uint64_t vstart, uint64_t vend)
-{
-    unsigned int index = 0;
-
-    ASSERT((vstart % PAGE_SIZE) == 0);
-    ASSERT((vend % PAGE_SIZE) == 0);
-
-    do {
-        PD pd = find_pdpt_entry(map, vstart, 0, 0);
-
-        if (pd != NULL) {
-            index = (vstart >> 21) & 0x1FF;
-            // Page should be in memory.
-            if (pd[index] & PTE_P) {
-                kfree(P2V(PTE_ADDR(pd[index])));
-                pd[index] = 0;
-            }
-        }
-
-        vstart += PAGE_SIZE;
-    } while ((vstart+PAGE_SIZE) <= vend);
-}
-
-
-// Free memory adding it back to our pool.
+// Put a frame back on the free list.
 void kfree(uint64_t v)
 {
-    // Make sure page aligned.
     ASSERT((v % PAGE_SIZE) == 0);
-    // Virt address is within kernel.
     ASSERT(v >= (uint64_t)&end);
-    // Check one GiB mem limit.
-    ASSERT(v+PAGE_SIZE <= MAX_ADDR);
+    ASSERT(v + PAGE_SIZE <= MAX_ADDR);
 
     struct page_t *page_addr = (struct page_t *)v;
     page_addr->next = free_memory.next;
     free_memory.next = page_addr;
+    free_frames++;
 }
 
-
-// Allocate memory from our free memory region pool.
-void * kalloc(void)
+// Take a frame off the free list: its kernel virtual address, or NULL when
+// memory runs out. The frame is not zeroed.
+void *kalloc(void)
 {
     struct page_t *page_addr = free_memory.next;
+
     if (page_addr != NULL) {
         ASSERT((uint64_t)page_addr % PAGE_SIZE == 0);
         ASSERT((uint64_t)page_addr >= (uint64_t)&end);
-        ASSERT((uint64_t)page_addr+PAGE_SIZE <= MAX_ADDR);
-        // Remove page from list.
+        ASSERT((uint64_t)page_addr + PAGE_SIZE <= MAX_ADDR);
         free_memory.next = page_addr->next;
+        free_frames--;
     }
-
     return page_addr;
-}
-
-
-
-/* find_pml4t_entry()
- *
- */
-static PDPTR 
-find_pml4t_entry(uint64_t map, uint64_t v, int alloc, uint32_t attribute)
-{
-    PDPTR *map_entry = (PDPTR *) map;
-    PDPTR pdptr = NULL;
-    unsigned int index = (v >> 39) & 0x1FF;
-
-    if ((uint64_t)map_entry[index] & PTE_P) {
-        pdptr = (PDPTR) P2V(PDE_ADDR(map_entry[index]));
-    } else if (alloc == 1) {
-        pdptr = (PDPTR) kalloc();
-        if (pdptr != NULL) {
-            memset(pdptr, 0, PAGE_SIZE);
-            map_entry[index] = (PDPTR) (V2P(pdptr) | attribute);
-        }
-    }
-
-    return pdptr;
-
-}
-
-/* find_pdpt_entry 
- *
- */
-static PD 
-find_pdpt_entry(uint64_t map, uint64_t v, int alloc, uint32_t attribute) 
-{
-    PDPTR pdptr = NULL;
-    PD pd = NULL;
-    unsigned int index = (v >> 30) & 0x1FF;
-
-    pdptr = find_pml4t_entry(map, v, alloc, attribute);
-    if (pdptr == NULL)
-        return NULL;
-
-    if ((uint64_t)pdptr[index] & PTE_P) {
-        pd = (PD) P2V(PDE_ADDR(pdptr[index]));
-    } else if (alloc == 1) {
-        pd = (PD) kalloc();
-        if (pd != NULL) {
-            memset(pd, 0, PAGE_SIZE);
-            pdptr[index] = (PD) (V2P(pd) | attribute);
-        }
-    }
-    return pd;
-}
-
-// Map pages creates page table for the kernel.
-bool map_pages(uint64_t map, 
-    uint64_t v, 
-    uint64_t e, 
-    uint64_t pa, 
-    uint32_t attribute)
-{
-    uint64_t vstart = PA_DOWN(v);
-    uint64_t vend = PA_UP(e);
-    PD pd = NULL;
-    unsigned int index;
-
-    // Make sure we are within bounds.
-    ASSERT(v < e);
-    // Make sure we are page aligned.
-    ASSERT(pa % PAGE_SIZE == 0);
-    ASSERT((pa+vend-vstart) <= (1024 * 1024 * 1024));
-
-    do {
-        pd = find_pdpt_entry(map, vstart, 1, attribute);
-        if (pd == NULL) {
-            return false;
-        }
-
-        index = (vstart >> 21) & 0x1FF;
-        ASSERT(((uint64_t)pd[index] & PTE_P) == 0);
-
-        pd[index] = (PDE) (pa | attribute | PTE_ENTRY);
-        vstart += PAGE_SIZE;
-        pa += PAGE_SIZE;
-
-    } while ((vstart + PAGE_SIZE) <= vend);
-
-    return true;
 }
 
 void switch_vm(uint64_t map)
@@ -245,128 +129,32 @@ void switch_vm(uint64_t map)
     load_cr3(V2P(map));
 }
 
-// Function used to remap our kernel using 2MiB pages.
-// NOTE: We obtain new page tables with kalloc()
 uint64_t setup_kvm(void)
 {
-    // This page (page_map) is the new PML4 table.
-    uint64_t page_map = (uint64_t) kalloc();
-
-    if (page_map != 0) {
-        memset((void*)page_map, 0x00, PAGE_SIZE);
-        if (!map_pages(page_map, KERN_BASE, memory_end, V2P(KERN_BASE), PTE_P|PTE_W)) {
-            free_vm(page_map);
-            page_map = 0;
-        }
-    }
-    return page_map;
+    return new_vm(kernel_map);
 }
 
+static void __attribute__((noreturn)) fail_kernel_map(void)
+{
+    printk("[FATAL] Not enough memory for the kernel page tables\n");
+    ASSERT(0);
+}
 
+// Replace the boot page tables: map RAM from physical 0 up to the last free
+// frame (rounded up to 2 MiB) at KERN_BASE, and nothing at low addresses.
 void init_kvm(void)
 {
-    // Remap kernel
-    uint64_t page_map = setup_kvm();
+    uint64_t size = LARGE_PAGE_UP(V2P(memory_end));
 
-    if (page_map == 0) {
-        printk("[FATAL] Not enough memory for the kernel page tables\n");
-        ASSERT(0);
+    kernel_map = (uint64_t)kalloc();
+    if (kernel_map == 0) {
+        fail_kernel_map();
     }
-    // Set CR3 with new mapping.
-    switch_vm(page_map);
+    memset((void *)kernel_map, 0, PAGE_SIZE);
+    ASSERT(size <= V2P(MAX_ADDR));
+    if (!map_large_pages(kernel_map, KERN_BASE, 0, size, PTE_P | PTE_W)) {
+        fail_kernel_map();
+    }
+    switch_vm(kernel_map);
     printk("Memory Manager initialized...\n");
-}
-
-// Build user VM space: map one zeroed 2MB page at USER_BASE.
-// Returns the page's kernel address so the caller can load a program
-// into it, or NULL. On failure the caller still owns (and frees) map.
-void *setup_uvm(uint64_t map)
-{
-    void *page = kalloc();
-
-    if (page == NULL) {
-        return NULL;
-    }
-
-    memset(page, 0x00, PAGE_SIZE);
-    if (!map_pages(map, USER_BASE, USER_END, V2P(page), PTE_P|PTE_W|PTE_U)) {
-        kfree((uint64_t)page);
-        return NULL;
-    }
-    return page;
-}
-
-// Kernel address of the user page mapped at USER_BASE in map, or NULL.
-static void *user_page(uint64_t map)
-{
-    PD pd = find_pdpt_entry(map, USER_BASE, 0, 0);
-    unsigned int index = (USER_BASE >> 21) & 0x1FF;
-
-    if (pd == NULL || ((uint64_t)pd[index] & PTE_P) == 0) {
-        return NULL;
-    }
-    return (void *)P2V(PTE_ADDR(pd[index]));
-}
-
-// Give dst_map a private copy of src_map's user page (used by fork).
-bool copy_uvm(uint64_t dst_map, uint64_t src_map)
-{
-    void *src = user_page(src_map);
-    void *dst;
-
-    if (src == NULL) {
-        return false;
-    }
-
-    dst = setup_uvm(dst_map);
-    if (dst == NULL) {
-        return false;
-    }
-
-    memcpy(dst, src, PAGE_SIZE);
-    return true;
-}
-
-// Free PDT
-static void free_pdt(uint64_t map)
-{
-    const uint64_t kPageDirSize = 512;
-    PDPTR *map_entry = (PDPTR*)map;
-    for (size_t i = 0; i < kPageDirSize; i++) {
-        if ((uint64_t) map_entry[i] & PTE_P) {
-            PD *pdptr = (PD*) P2V(PDE_ADDR(map_entry[i]));
-
-            for (size_t j = 0; j < kPageDirSize; j++) {
-                if ((uint64_t)pdptr[j] & PTE_P) {
-                    kfree(P2V(PDE_ADDR(pdptr[j])));
-                    pdptr[j] = 0;
-                }
-            }
-        }
-    }
-}
-
-static void free_pdpt(uint64_t map)
-{
-    PDPTR *map_entry = (PDPTR*) map;
-
-    for (size_t i = 0; i < 512; i++) {
-        if ((uint64_t) map_entry[i] & PTE_P) {
-            kfree(P2V(PDE_ADDR(map_entry[i])));
-            map_entry[i] = 0;
-        }
-    }
-}
-
-static void free_pml4t(uint64_t map) 
-{
-    kfree(map);
-}
-
-void free_vm(uint64_t map) 
-{
-    free_pages(map, USER_BASE, USER_END);
-    free_pdt(map);
-    free_pdpt(map);
-    free_pml4t(map);
 }

@@ -10,8 +10,8 @@ a flat binary:
    [user/link.lds](../user/link.lds), which places everything at `0x400000`
    (`USER_BASE`).
 3. `objcopy -O binary`: the file holds the bytes from `0x400000` up, with
-   no headers. `.bss` is not stored; `exec` zeroes the whole user page
-   instead.
+   no headers. The link script puts `.bss` at the end of `.data`, so it is
+   stored as zeros: `exec` maps exactly as much memory as the file needs.
 4. `mkimg.py` stores it on the disk under its name in upper case.
 
 There is no executable format to parse. `exec` copies the file to
@@ -68,6 +68,7 @@ a time. There is no heap (`malloc`) and no `errno`.
 | [totalmem](../user/totalmem/main.c) | Prints usable RAM in MiB |
 | [proctest](../user/proctest/main.c) | Exercises `fork`, `exec` limits, `wait` and exit statuses for the end-to-end tests; `proctest fault` reports a child killed by a page fault |
 | [filetest](../user/filetest/main.c) | Exercises the file calls for the end-to-end tests: the console descriptors, create, write, read back, shared positions, emptying an open file, remove and bad requests; removes what it makes |
+| [memtest](../user/memtest/main.c) | Exercises process memory for the end-to-end tests: `.bss` and `.data`, fork's copy, the guard page below the stack, system calls refusing unmapped buffers, `fork` failing cleanly, and no leaks (with `freememu`) |
 
 ## The shell
 
@@ -121,8 +122,10 @@ value as `$?`.
    add the name to `DISK_FILES` there; the `ls` test checks every file on
    the disk.
 
-The whole program, with its data and stack, has to fit in the 2 MiB user
-page; the image itself may be at most 1984 KiB.
+The file, `.bss` included, may be at most 1980 KiB, and the stack is
+64 KiB; running past it ends the program with status 142 (see
+[memory](memory.md#user-address-space)). Large static arrays make the file
+larger.
 
 ## Adding a plain file
 

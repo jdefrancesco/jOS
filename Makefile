@@ -41,7 +41,7 @@ all: $(IMAGE)
 # ---- kernel ------------------------------------------------------------
 # kernel.asm must come first: the loader jumps to the start of the image.
 KERNEL_ASM := kernel.asm trap_asm.asm klib_asm.asm
-KERNEL_C   := main.c trap.c print.c debug.c memory.c process.c syscall.c \
+KERNEL_C   := main.c trap.c print.c debug.c memory.c vm.c process.c syscall.c \
               klib.c keyboard.c ata.c fat16.c fat16_write.c file.c exec_args.c
 KERNEL_OBJS := $(KERNEL_ASM:%.asm=$(BUILD)/kernel/%.o) $(KERNEL_C:%.c=$(BUILD)/kernel/%.o)
 KERNEL_BIN := $(BUILD)/kernel/kernel.bin
@@ -93,7 +93,7 @@ $(BUILD)/boot/loader.bin: $(BUILD)/boot/stage2.bin $(BUILD)/boot/loader_c.bin
 	cat $^ > $@
 
 # ---- user space ----------------------------------------------------------
-USER_PROGS := init sh ls totalmem proctest echo cat ps rm filetest
+USER_PROGS := init sh ls totalmem proctest echo cat ps rm filetest memtest
 USER_CFLAGS := $(CFLAGS) -Ilib
 LIB_OBJS := $(BUILD)/lib/print.o $(BUILD)/lib/string.o $(BUILD)/lib/syscall.o $(BUILD)/lib/lib.o
 USER_LIB := $(BUILD)/lib/libjos.a
@@ -146,7 +146,7 @@ bochs: $(IMAGE)
 FIXTURE := $(BUILD)/test/fixture.img
 # Host unit tests: tests/test_NAME.c exercises NAME.c (plus any .c files
 # listed as extra prerequisites below).
-UNIT_TESTS := fat16 fat16_write exec_args ata
+UNIT_TESTS := fat16 fat16_write exec_args ata vm
 # Partitions test_fat16_write saves for an outside check with fsck. The test
 # writes the same names every run, so nothing old is left to check.
 FSCK_DIR := $(BUILD)/test/fsck
@@ -173,6 +173,8 @@ $(BUILD)/test/test_ata $(COV)/test_ata: io.h print.h
 $(BUILD)/test/test_fat16_write $(COV)/test_fat16_write: fat16.c fat16.h fat16_internal.h \
     tests/fat_image.c tests/fat_image.h
 $(BUILD)/test/test_fat16 $(COV)/test_fat16: fat16_internal.h
+# The VM test supplies kalloc/kfree and error_check itself.
+$(BUILD)/test/test_vm $(COV)/test_vm: memory.h debug.h
 
 test: test-unit test-e2e
 
@@ -190,6 +192,7 @@ test-unit: $(UNIT_TESTS:%=$(BUILD)/test/test_%) $(FIXTURE)
 	fi
 	$(BUILD)/test/test_exec_args
 	$(BUILD)/test/test_ata
+	$(BUILD)/test/test_vm
 	$(PYTHON) tests/test_mkimg.py
 
 test-e2e: $(IMAGE)
@@ -201,9 +204,10 @@ coverage: $(UNIT_TESTS:%=$(COV)/test_%) $(FIXTURE)
 	LLVM_PROFILE_FILE=$(COV)/fat16_write.profraw $(COV)/test_fat16_write $(FIXTURE)
 	LLVM_PROFILE_FILE=$(COV)/exec_args.profraw $(COV)/test_exec_args
 	LLVM_PROFILE_FILE=$(COV)/ata.profraw $(COV)/test_ata
+	LLVM_PROFILE_FILE=$(COV)/vm.profraw $(COV)/test_vm
 	xcrun llvm-profdata merge -o $(COV)/unit.profdata $(COV)/*.profraw
 	xcrun llvm-cov report $(COV)/test_fat16 -object $(COV)/test_fat16_write \
-	    -object $(COV)/test_exec_args -object $(COV)/test_ata \
+	    -object $(COV)/test_exec_args -object $(COV)/test_ata -object $(COV)/test_vm \
 	    -instr-profile=$(COV)/unit.profdata $(UNIT_TESTS:%=%.c)
 
 clean:

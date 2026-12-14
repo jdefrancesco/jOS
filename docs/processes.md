@@ -18,7 +18,7 @@ fields:
 | `parent` | PID that may `wait()` for it, or `NO_PARENT` (-1) |
 | `exit_status` | Set by `exit()`, collected by the parent's `wait()` |
 | `wait` | Wait channel while sleeping; its own PID once on the kill list |
-| `stack` | Kernel stack, one 2 MiB page |
+| `stack` | Kernel stack: 16 KiB, fixed to the process slot |
 | `tf` | Trap frame at the top of the kernel stack |
 | `context` | Saved kernel stack pointer for `swap()` |
 | `page_map` | PML4, kernel virtual address |
@@ -47,10 +47,10 @@ freed).
   and the kernel page tables. When `kmain` returns, it falls into
   `idle_loop` (`sti; hlt`). Idle is never put on the ready list; the
   scheduler picks it only when nothing else is ready.
-- **Init (pid 1)** is created with `alloc_new_process()` and gets a user page.
-  The kernel loads the file `INIT` into it, opens the console on its
-  descriptors 0, 1 and 2, gives it `argv = { "INIT" }` and queues it as
-  ready. The first timer interrupt switches to it.
+- **Init (pid 1)** is created with `alloc_new_process()`. The kernel loads
+  the file `INIT` into a new address space the same way `exec` does, with
+  `argv = { "INIT" }`. Then it opens the console on descriptors 0, 1 and 2
+  and queues init as ready. The first timer interrupt switches to it.
 
 [user/init/main.c](../user/init/main.c) loops forever: it forks, execs `sh`
 in the child, and waits for it, so the shell is restarted whenever it exits.
@@ -59,7 +59,9 @@ does, the kernel stops with `[FATAL] init exited`.
 
 ## Kernel stacks and trap frames
 
-Every process except idle has its own 2 MiB kernel stack. `set_tss()` points
+Every process except idle has its own 16 KiB kernel stack, one per process
+slot, in the kernel's `.bss` (see [memory](memory.md#kernel-stacks)).
+`set_tss()` points
 `TSS.rsp0` at the top of the current process's stack, so when an interrupt
 or system call arrives in user mode, the CPU switches to that stack and
 pushes `ss`, `rsp`, `rflags`, `cs` and `rip`.
@@ -136,8 +138,9 @@ child again.
 ### `fork()`
 
 1. Reap exited orphans to free their slots (see below).
-2. `alloc_new_process()` claims a slot, a kernel stack and page tables.
-3. `copy_uvm()` copies the parent's whole 2 MiB user page.
+2. `alloc_new_process()` claims a slot and its kernel stack.
+3. `setup_kvm()` makes the child's page map, and `copy_uvm()` gives it a
+   copy of each page the parent has: its image and its stack.
 4. `file_dup_all()` shares the open files, so parent and child share
    positions, as on UNIX. This is how every process gets the console on
    descriptors 0-2: the kernel gives them to `INIT`, and everything else
@@ -152,19 +155,24 @@ enough memory.
 
 `sys_exec` first copies the path (at most 63 characters) and the arguments
 (at most 16, 256 bytes in all) into kernel memory, because `exec` is about
-to wipe the user page. Then `exec()`:
+to replace the caller's memory. Then `exec()` calls `load_program()`, which:
 
-1. Looks up the file. It fails with -1, leaving the caller untouched, if
-   the file is missing, empty or larger than `USER_IMAGE_MAX`.
-2. Zeroes the user page and reads the file into it at `USER_BASE`.
-3. Lays out the argument strings and a NULL-terminated `argv` array at the
-   top of the stack, with [exec_args.c](../exec_args.c). It sets `rdi = argc`
-   and `rsi = argv` and resets `rip` and `rsp`. `rsp` is left 16-byte
-   aligned for the call into `main`.
-4. Renames the process. Open files stay open across `exec`.
+1. Looks up the file, which must be non-empty and at most `USER_IMAGE_MAX`.
+2. Builds a new page map with `setup_kvm()` and `setup_uvm()`: zeroed pages
+   for the file and a 64 KiB stack.
+3. Switches `CR3` to the new map and reads the file to `USER_BASE`.
+4. Lays out the argument strings and a NULL-terminated `argv` array at the
+   top of the new stack, with [exec_args.c](../exec_args.c). It sets
+   `rdi = argc` and `rsi = argv` and resets `rip` and `rsp`. `rsp` is left
+   16-byte aligned for the call into `main`.
+5. Switches `CR3` back.
 
-If the read fails after the wipe there is nothing to return to, so the
-process exits with status 126.
+Only then does `exec()` make the new map the process's own, switch to it
+and free the old one. It also renames the process; open files stay open.
+
+If any step fails (no such file, too big, a read error, out of memory),
+the new map is freed and `exec` returns -1. The caller still has all of
+its memory and carries on.
 
 ### `exit(status)`
 
@@ -174,15 +182,15 @@ process exits with status 126.
 4. Record the status, become `PROC_KILLED`, and join the kill list.
 5. Wake `WAIT_EXIT` sleepers and schedule away for good.
 
-The process cannot free its own kernel stack while running on it, so its
-memory is freed later by whoever reaps it.
+The process cannot free its page map while running on it, so its memory
+is freed later by whoever reaps it.
 
 ### `wait(pid, &status)`
 
 Waits for one specific child. It returns -1 straight away if `pid` is not a
 child of the caller. Otherwise it sleeps on `WAIT_EXIT` until the child is
 `PROC_KILLED`, copies out the exit status, reaps the child (freeing its
-stack, page tables, user page and slot), and returns `pid`. There is no
+memory and its slot), and returns `pid`. There is no
 "wait for any child".
 
 ### Orphans
@@ -196,7 +204,7 @@ calls `reap_orphans()`. Reaping is lazy but bounded: slots never leak.
 | Status | Set by | Meaning |
 | ------ | ------ | ------- |
 | 0 / 1 | the program | `EXIT_SUCCESS` / `EXIT_FAILURE`; `main`'s return value becomes the status |
-| 126 | kernel or shell | The kernel uses it when an `exec` load fails after the wipe; the shell uses it when `exec` fails |
+| 126 | shell | `exec` failed |
 | 127 | shell | Command not found |
 | 128 + n | kernel | Killed by CPU exception n, like a fatal signal: 142 is a page fault (14), 141 a general protection fault (13) |
 
@@ -207,9 +215,9 @@ and `CR2`, and halts.
 
 ## Limits
 
-- **Ten slots in all.** Idle takes one, so at most nine user processes, and
-  RAM usually runs out first: each costs 14 MiB (see
-  [memory](memory.md#what-a-process-costs)).
+- **Ten slots in all.** Idle takes one, so at most nine user processes. A
+  small program costs 84 KiB, so slots run out before RAM unless the
+  machine has only a few MiB (see [memory](memory.md#what-a-process-costs)).
 - **No signals and no `kill`.** A process ends only by `exit` or by a CPU
   exception.
 - **No priorities and no blocking I/O other than the keyboard.** Disk reads

@@ -6,6 +6,7 @@
 #include "process.h"
 #include "keyboard.h"
 #include "memory.h"
+#include "vm.h"
 #include "file.h"
 #include "exec_args.h"
 
@@ -24,10 +25,11 @@ struct syscall_entry_t {
 
 static struct syscall_entry_t system_calls[SYS_COUNT];
 
-// True if [addr, addr + size) lies inside the caller's user page.
+// True if every byte of [addr, addr + size) is mapped user memory of the
+// caller, so the kernel can touch it without faulting.
 static bool is_user_range(uint64_t addr, uint64_t size)
 {
-    return addr >= USER_BASE && size <= USER_END - USER_BASE && addr <= USER_END - size;
+    return is_user_mapped(current_process()->page_map, addr, size);
 }
 
 // Copy a NUL-terminated user string into dst (max bytes, including NUL).
@@ -111,6 +113,13 @@ static int64_t sys_get_total_mem(int64_t *argptr)
 {
     (void) argptr;
     return get_total_mem();
+}
+
+// free_memory(): bytes the kernel can still hand out.
+static int64_t sys_free_mem(int64_t *argptr)
+{
+    (void)argptr;
+    return (int64_t)get_free_mem();
 }
 
 static int64_t sys_open(int64_t *argptr)
@@ -261,6 +270,7 @@ void init_system_call(void)
     register_call(SYS_PROCINFO, sys_procinfo, 2);
     register_call(SYS_CREATE, sys_create, 1);
     register_call(SYS_REMOVE, sys_remove, 1);
+    register_call(SYS_FREE_MEM, sys_free_mem, 0);
 }
 
 void system_call(struct trap_frame_t *tf)

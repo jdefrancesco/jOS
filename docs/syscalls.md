@@ -45,10 +45,13 @@ touches user memory:
 
 1. **`system_call()`** rejects an unknown number, a wrong argument count (it
    must equal the count registered for that call), and an argument array
-   that is not inside the user page.
+   that is not in the caller's memory.
 2. **Each handler** checks every pointer it uses with
-   `is_user_range(addr, size)`, which accepts only ranges inside
-   `[USER_BASE, USER_END)`, the one page a process can own.
+   `is_user_range(addr, size)`. That asks `is_user_mapped()` in
+   [vm.c](../vm.c) whether every page of the range is mapped user memory in
+   the caller's page tables. A range inside `[USER_BASE, USER_END)` can
+   still fail: the gap between the program and its stack is not mapped
+   (see [memory](memory.md#user-address-space)).
 3. **Strings** are copied into kernel buffers with `copy_user_string()`,
    which checks every byte and needs a NUL within the limit: 64 bytes for
    paths, 256 for `exec` arguments.
@@ -58,7 +61,7 @@ touches user memory:
 
 The kernel reads and writes user memory directly. During a system call
 `CR3` still holds the caller's page tables, so user addresses mean what the
-caller meant.
+caller meant, and a range that passed the check cannot fault.
 
 ## The calls
 
@@ -81,6 +84,7 @@ caller meant.
 | 14 | `int procinfou(int cursor, struct procinfo_t *info)` | next cursor, or 0 at the end | Pages through the process table like `readdiru` |
 | 15 | `int createu(const char *path)` | fd, or -1 | Creates the file, or empties it if it exists, and opens it. -1 for a bad name, a full disk or root directory, or no free fd |
 | 16 | `int removeu(const char *path)` | 0, or -1 | Removes the file. -1 if it is missing or any process has it open |
+| 17 | `int64_t freememu(void)` | bytes | Memory the kernel can still hand out, in whole 4 KiB frames. The tests use it to check for leaks |
 
 [Processes](processes.md#the-process-life-cycle) has the details of `fork`,
 `exec`, `exit` and `wait`, and [storage](storage.md#file-descriptors) has the

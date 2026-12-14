@@ -34,8 +34,8 @@ or `exit` (init starts a fresh shell). `$?` expands to the exit status of the
 last command: what its `main` returned, 127 if it was not found, or 128 plus
 the CPU exception number if it crashed. `echo hi > a.txt` writes a file on
 the disk (`> FILE` replaces what it held) and `rm a.txt` removes it; files
-written this way are still there after a reboot. `proctest` and `filetest`
-are small checks used by the end-to-end tests.
+written this way are still there after a reboot. `proctest`, `filetest` and
+`memtest` are small checks used by the end-to-end tests.
 
 ## How it boots
 
@@ -65,12 +65,14 @@ partition holding the kernel, every program in `user/` and the files in
 | `fat16.c` | FAT16 mounting and reading over a sector-read callback, shared by loader, kernel and tests |
 | `fat16_write.c` | creating, writing and removing FAT16 files (kernel and tests) |
 | `file.c` | file descriptors: the console and disk files |
+| `memory.c` | the 4 KiB frame allocator and the kernel's mapping of RAM |
+| `vm.c` | page tables and user address spaces (kernel and tests) |
 | `exec_args.c` | lays out `argc`/`argv` on a new program's stack |
 | `lib/` | user-space C library and system call stubs |
 | `user/<name>/main.c` | user programs; each lands on the disk as `NAME` |
 | `rootfs/` | plain files copied to the root of the disk (e.g. `MOTD.TXT`) |
 | `tools/mkimg.py` | disk image builder |
-| `tests/` | `test_fat16.c`, `test_fat16_write.c`, `test_exec_args.c`, `test_ata.c` (host; the last against a simulated drive), `test_mkimg.py`, `test_e2e.py` (QEMU) |
+| `tests/` | `test_fat16.c`, `test_fat16_write.c`, `test_exec_args.c`, `test_ata.c` (against a simulated drive), `test_vm.c` (host); `test_mkimg.py`, `test_e2e.py` (QEMU) |
 
 To add a program, create `user/<name>/main.c` and append `<name>` to
 `USER_PROGS` in the Makefile (names must fit FAT 8.3, e.g. `totalmem`).
@@ -81,7 +83,7 @@ argument text.
 ## System calls
 
 `int 0x80` with `rax` = number, `rdi` = argument count, `rsi` = pointer to
-the arguments. Pointers must lie inside the caller's user page.
+the arguments. Pointers must lie in the caller's mapped user memory.
 
 | # | Call | # | Call |
 | --- | ---- | --- | ---- |
@@ -93,10 +95,10 @@ the arguments. Pointers must lie inside the caller's user page.
 | 5 | total_memory() | 14 | procinfo(cursor, info) |
 | 6 | open(path) | 15 | create(path) |
 | 7 | read(fd, buf, len) | 16 | remove(path) |
-| 8 | fsize(fd) | | |
+| 8 | fsize(fd) | 17 | free_memory() |
 
 Arguments, return values and how to add a call: [docs/syscalls.md](docs/syscalls.md).
 
 ## TODO
 
-Nearly everything... Next up: 4 KiB pages.
+Nearly everything...
