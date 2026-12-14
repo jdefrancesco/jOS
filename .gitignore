@@ -4,7 +4,6 @@
 bochs.log
 .DS_Store
 toaruos
-tests/
 test/
 cscope.out
 tags
@@ -12,3 +11,4 @@ tags
 jOS.code-workspace
 kernel.bin
 kernel
+build/
