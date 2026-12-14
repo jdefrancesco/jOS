@@ -67,7 +67,7 @@ caller meant, and a range that passed the check cannot fault.
 
 | # | C wrapper (`lib.h`) | Returns | Notes |
 | - | ------------------- | ------- | ----- |
-| 0 | `int64_t writeu(int fd, const void *buf, uint32_t size)` | `size`, or -1 | Writes at the position and moves it on; a file grows as needed, all or nothing. The console (fds 0-2 at start) prints in yellow and copies to debug port `0xe9` |
+| 0 | `int64_t writeu(int fd, const void *buf, uint32_t size)` | `size`, or -1 | Writes at the position and moves it on; a file grows as needed, all or nothing. The console (fds 0-2 at start) prints in yellow and copies to debug port `0xe9`; a form feed clears the screen |
 | 1 | `void sleepu(uint64_t ticks)` | | Sleeps at least `ticks` timer ticks (10 ms each) |
 | 2 | `void exitu(int status)` | never | Ends the process; `status` goes to the parent's `waitu` |
 | 3 | `int waitu(int pid, int *status)` | `pid`, or -1 | Waits for a child to exit and reaps it. `status` may be NULL. -1 if `pid` is not a child or `status` is a bad pointer |

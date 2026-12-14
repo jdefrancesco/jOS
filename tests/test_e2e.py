@@ -22,7 +22,7 @@ REPEATED_RUNS = 25  # well past NUM_PROC, so leaked processes would show up
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 # Every file on the disk, in the order the Makefile adds them.
 DISK_FILES = ["KERNEL.BIN", "INIT", "SH", "LS", "TOTALMEM", "PROCTEST", "ECHO", "CAT", "PS", "RM",
-              "FILETEST", "MEMTEST", "MOTD.TXT"]
+              "FILETEST", "MEMTEST", "CLEAR", "MOTD.TXT"]
 PROCTEST_OUTPUT = [
     "exec too many args: -1",
     "exec args too long: -1",
@@ -265,6 +265,28 @@ class ShellTest(unittest.TestCase):
 
     def test_process_memory(self) -> None:
         check_memtest(self, self.vm)
+
+
+class ConsoleTest(unittest.TestCase):
+    """Tests that wipe the screen, on a VM of their own so ShellTest's screen stays."""
+
+    def test_clear_empties_the_screen(self) -> None:
+        with boot() as vm:
+            vm.wait_for_prompt(timeout=BOOT_TIMEOUT_S)
+            self.assertEqual(vm.run_command("echo before"), ["before"])
+            self.assertEqual(vm.run_command("clear"), [])
+            self.assertEqual(vm.screen_lines(), [PROMPT])
+            # Output carries on from the top-left corner.
+            self.assertEqual(vm.run_command("echo after"), ["after"])
+            self.assertEqual(vm.screen_lines(), [f"{PROMPT} echo after", "after", PROMPT])
+
+    def test_clear_into_a_file_stores_the_form_feed(self) -> None:
+        with boot() as vm:
+            vm.wait_for_prompt(timeout=BOOT_TIMEOUT_S)
+            self.assertEqual(vm.run_command("clear > ff.txt"), [])
+            self.assertIn(f"{'FF.TXT':<{LS_NAME_WIDTH}}1", vm.run_command("ls"))
+            self.assertEqual(vm.run_command("cat ff.txt"), [])
+            self.assertEqual(vm.screen_lines(), [PROMPT])
 
 
 class BootEnvironmentTest(unittest.TestCase):

@@ -282,7 +282,10 @@ one.
 When the kernel starts `INIT` it gives it descriptors 0, 1 and 2, all
 sharing one console description; every other process inherits them through
 `fork`. Writing to the console prints in yellow (and copies to port `0xe9`).
-Reading it fails: keys still come from `keyboard_readu`.
+Three characters are not printed: `\n` starts a new line, `\b` erases the
+last character, and a form feed (`\f`, `CLEAR_SCREEN` in `lib.h`) clears
+the screen and starts again at the top left. Reading the console fails:
+keys still come from `keyboard_readu`.
 
 ### Disk files
 

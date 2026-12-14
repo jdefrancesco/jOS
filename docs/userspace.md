@@ -51,8 +51,9 @@ Every program starts with the console on descriptors 0, 1 and 2
 (`STDIN_FILENO`, `STDOUT_FILENO`, `STDERR_FILENO` in `lib.h`). `printf`
 writes to 1 and `dprintf(fd, ...)` to any descriptor; write error messages to
 `STDERR_FILENO` so they reach the screen when the shell sends the output to a
-file. Reading descriptor 0 fails: input is `keyboard_readu`, one character at
-a time. There is no heap (`malloc`) and no `errno`.
+file. Writing `CLEAR_SCREEN` (a form feed) to the console clears the
+screen. Reading descriptor 0 fails: input is `keyboard_readu`, one
+character at a time. There is no heap (`malloc`) and no `errno`.
 
 ## The programs
 
@@ -66,6 +67,7 @@ a time. There is no heap (`malloc`) and no `errno`.
 | [echo](../user/echo/main.c) | Prints its arguments separated by single spaces |
 | [ps](../user/ps/main.c) | Lists processes: PID, parent PID, state letter, name |
 | [totalmem](../user/totalmem/main.c) | Prints usable RAM in MiB |
+| [clear](../user/clear/main.c) | Clears the screen by writing a form feed, which the console acts on |
 | [proctest](../user/proctest/main.c) | Exercises `fork`, `exec` limits, `wait` and exit statuses for the end-to-end tests; `proctest fault` reports a child killed by a page fault |
 | [filetest](../user/filetest/main.c) | Exercises the file calls for the end-to-end tests: the console descriptors, create, write, read back, shared positions, emptying an open file, remove and bad requests; removes what it makes |
 | [memtest](../user/memtest/main.c) | Exercises process memory for the end-to-end tests: `.bss` and `.data`, fork's copy, the guard page below the stack, system calls refusing unmapped buffers, `fork` failing cleanly, and no leaks (with `freememu`) |

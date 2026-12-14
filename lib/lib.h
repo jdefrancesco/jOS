@@ -29,6 +29,9 @@ struct procinfo_t {
 #define STDIN_FILENO 0  // reads fail: use keyboard_readu() for keys
 #define STDOUT_FILENO 1
 #define STDERR_FILENO 2
+// Written to the console, a form feed clears the screen and starts again
+// at the top left.
+#define CLEAR_SCREEN "\f"
 
 // printf supports %d %u %x %s; integer arguments are read as 64-bit, so
 // cast int values to int64_t/uint64_t when passing them. printf writes to

@@ -29,8 +29,8 @@ The boot page tables use 1 GiB pages, so QEMU needs `-cpu qemu64,+pdpe1gb`
 (the Makefile passes it). Without it the loader says so and stops.
 
 At the `[jsh ]$` prompt, type the name of any program on the disk followed
-by its arguments (`ls`, `ps`, `echo hi there`, `cat motd.txt`, ...), `help`,
-or `exit` (init starts a fresh shell). `$?` expands to the exit status of the
+by its arguments (`ls`, `ps`, `echo hi there`, `cat motd.txt`, `clear`, ...),
+`help`, or `exit` (init starts a fresh shell). `$?` expands to the exit status of the
 last command: what its `main` returned, 127 if it was not found, or 128 plus
 the CPU exception number if it crashed. `echo hi > a.txt` writes a file on
 the disk (`> FILE` replaces what it held) and `rm a.txt` removes it; files

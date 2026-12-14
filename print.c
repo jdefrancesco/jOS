@@ -20,6 +20,10 @@ static struct screen_buffer screen_buffer = {(char *)P2V(0xb8000), 0, 0};
 // so emulators can log it: QEMU with -debugcon, Bochs with port_e9_hack.
 #define DEBUGCON_PORT 0xe9
 
+#define SCREEN_ROWS 25
+// Like Ctrl-L in a terminal: clears the screen (user/clear sends it).
+#define FORM_FEED '\f'
+
 #define DEC_DIGITS "0123456789"
 #define HEX_DIGITS "0123456789ABCDEF"
 
@@ -96,9 +100,15 @@ static int hex_to_string(char *buffer, size_t pos, uint64_t digits)
 
 }
 
+static void clear_screen(struct screen_buffer *sb)
+{
+    memset(sb->buff, 0, LINE_SIZE * SCREEN_ROWS);
+}
+
 // write_to_screen prints data to output. Crude page scrolling
 // is also implemented; we can improve it in the future if
-// need be.
+// need be. '\n' starts a new line, '\b' erases the last character and
+// a form feed clears the screen.
 void write_screen(const char *buffer, size_t size, char color)
 {
     struct screen_buffer *sb = &screen_buffer;
@@ -111,6 +121,11 @@ void write_screen(const char *buffer, size_t size, char color)
         if (buffer[i] == '\n') {
             column = 0;
             row++;
+        }
+        else if (buffer[i] == FORM_FEED) {
+            clear_screen(sb);
+            column = 0;
+            row = 0;
         }
         else if (buffer[i] == '\b') {
             if (column == 0 && row == 0) {

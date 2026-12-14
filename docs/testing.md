@@ -111,6 +111,8 @@ controls it over QMP, QEMU's JSON control socket:
   returns the lines in between.
 
 `ShellTest` boots one VM for the whole class and runs commands in it.
+`ConsoleTest` boots a fresh VM per test for tests that clear the screen,
+which would wipe what other tests read off the shared one.
 `BootEnvironmentTest` boots a fresh VM per test with a different RAM size
 or CPU model. `WritableDiskTest` copies the image and boots the copy with
 `snapshot=False`, so what the guest writes stays on it. One test writes
@@ -136,9 +138,10 @@ the image and the CPU model, which is useful for testing a copy of the image.
   `tests/test_foo.c` together with `foo.c`.
 - **End-to-end tests** for a new program go in `ShellTest`. A test there
   that makes files must remove them again (`self.addCleanup`), because the
-  VM is shared and the `ls` test checks every file on the disk. Boot
-  conditions (RAM, CPU, disk) go in `BootEnvironmentTest`, and tests that
-  need writes to last go in `WritableDiskTest`.
+  VM is shared and the `ls` test checks every file on the disk. Tests that
+  clear the screen go in `ConsoleTest`, boot conditions (RAM, CPU, disk) in
+  `BootEnvironmentTest`, and tests that need writes to last in
+  `WritableDiskTest`.
 
 ## Debugging
 
