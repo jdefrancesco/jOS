@@ -25,9 +25,10 @@ make coverage   # coverage of the host-tested FAT16 code
 The boot page tables use 1 GiB pages, so QEMU needs `-cpu qemu64,+pdpe1gb`
 (the Makefile passes it). Without it the loader says so and stops.
 
-At the `[jsh ]$` prompt, type the name of any program on the disk (`ls`,
-`totalmem`, ...), `help`, or `exit` (init starts a fresh shell). `proctest`
-is a small process-lifecycle check used by the end-to-end tests.
+At the `[jsh ]$` prompt, type the name of any program on the disk followed
+by its arguments (`ls`, `echo hi there`, `cat motd.txt`, ...), `help`, or
+`exit` (init starts a fresh shell). `proctest` is a small process-lifecycle
+check used by the end-to-end tests.
 
 ## How it boots
 
@@ -43,8 +44,8 @@ is a small process-lifecycle check used by the end-to-end tests.
 5. `init` forks and execs `sh`, restarting it whenever it exits.
 
 `tools/mkimg.py` builds the disk image directly (MBR, loader, and a FAT16
-partition holding the kernel and every program in `user/`), so there is no
-need to mount anything or use FreeDOS.
+partition holding the kernel, every program in `user/` and the files in
+`rootfs/`), so there is no need to mount anything or use FreeDOS.
 
 ## Layout
 
@@ -53,13 +54,18 @@ need to mount anything or use FreeDOS.
 | `boot/` | MBR, stage 2 loader and its C stage |
 | `*.c`, `*.asm` (top level) | the kernel |
 | `fat16.c` | read-only FAT16 parser shared by loader, kernel and tests |
+| `exec_args.c` | lays out `argc`/`argv` on a new program's stack |
 | `lib/` | user-space C library and system call stubs |
 | `user/<name>/main.c` | user programs; each lands on the disk as `NAME` |
+| `rootfs/` | plain files copied to the root of the disk (e.g. `MOTD.TXT`) |
 | `tools/mkimg.py` | disk image builder |
-| `tests/` | `test_fat16.c` (host), `test_mkimg.py`, `test_e2e.py` (QEMU) |
+| `tests/` | `test_fat16.c`, `test_exec_args.c` (host), `test_mkimg.py`, `test_e2e.py` (QEMU) |
 
 To add a program, create `user/<name>/main.c` and append `<name>` to
 `USER_PROGS` in the Makefile (names must fit FAT 8.3, e.g. `totalmem`).
+Programs start at `main(int argc, char *argv[])` with `argv[0]` set to the
+name they were run as; `exec` accepts up to 16 arguments and 256 bytes of
+argument text.
 
 ## System calls
 
@@ -72,11 +78,11 @@ the arguments. Pointers must lie inside the caller's user page.
 | 1 | sleep(ticks) | 8 | fsize(fd) |
 | 2 | exit() | 9 | close(fd) |
 | 3 | wait(pid) | 10 | fork() |
-| 4 | keyboard_read() | 11 | exec(path) |
+| 4 | keyboard_read() | 11 | exec(path, argv) |
 | 5 | total_memory() | 12 | readdir(cursor, dirent) |
 | 6 | open(path) | | |
 
 ## TODO
 
-Nearly everything... Next up: passing arguments to programs, a real disk
-driver (ATA PIO) instead of the ramdisk, and 4 KiB pages.
+Nearly everything... Next up: more system calls (`getpid`, exit status,
+`ps`), a real disk driver (ATA PIO) instead of the ramdisk, and 4 KiB pages.
