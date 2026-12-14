@@ -11,6 +11,15 @@ struct dirent_t {
     char name[16];
 };
 
+// One process from procinfou(). Keep in sync with the kernel's process.h.
+#define NO_PARENT (-1)
+struct procinfo_t {
+    int32_t pid;
+    int32_t parent; // NO_PARENT if none
+    char state;     // 'R' running or ready, 'S' sleeping, 'Z' exited, 'I' starting
+    char name[16];
+};
+
 // Limits on the arguments execu() passes. Keep in sync with the kernel's
 // exec_args.h.
 #define MAX_ARGS 16       // argv entries, not counting the final NULL
@@ -24,11 +33,20 @@ int printf(const char *format, ...);
 int writeu(const char *buffer, size_t size);
 
 void sleepu(uint64_t ticks);
-void exitu(void);
+// End this program; status goes to the parent's waitu(). Returning status
+// from main does the same.
+#define EXIT_SUCCESS 0
+#define EXIT_FAILURE 1
+void exitu(int status);
 
-// Wait for child process pid to exit. Returns pid, or -1 if pid is not a
-// child of the caller.
-int waitu(int pid);
+// Wait for child process pid to exit and store its exit status in *status
+// (status may be NULL). Returns pid, or -1 if pid is not a child of the
+// caller or status is not a valid pointer.
+int waitu(int pid, int *status);
+int getpidu(void);
+// Fill info with the first process at or after cursor (0 to begin).
+// Returns the next cursor, or 0 when there are no more processes.
+int procinfou(int cursor, struct procinfo_t *info);
 unsigned char keyboard_readu(void);
 int get_total_memoryu(void);
 

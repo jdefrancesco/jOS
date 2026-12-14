@@ -18,6 +18,8 @@ Section .text
 %define SYS_FORK           10
 %define SYS_EXEC           11
 %define SYS_READDIR        12
+%define SYS_GETPID         13
+%define SYS_PROCINFO       14
 
 ; EXPORT These symbolS
 global writeu
@@ -33,6 +35,8 @@ global closeu
 global forku
 global execu
 global readdiru
+global getpidu
+global procinfou
 
 ; syscall0 NR
 %macro syscall0 1
@@ -84,8 +88,8 @@ global readdiru
 ;int writeu(char *buff (rdi), int buffer_size (rsi));
 writeu:            syscall2 SYS_WRITE
 sleepu:            syscall1 SYS_SLEEP
-exitu:             syscall0 SYS_EXIT
-waitu:             syscall1 SYS_WAIT
+exitu:             syscall1 SYS_EXIT
+waitu:             syscall2 SYS_WAIT
 keyboard_readu:    syscall0 SYS_KEYBOARD_READ
 get_total_memoryu: syscall0 SYS_TOTAL_MEM
 openu:             syscall1 SYS_OPEN
@@ -95,3 +99,5 @@ closeu:            syscall1 SYS_CLOSE
 forku:             syscall0 SYS_FORK
 execu:             syscall2 SYS_EXEC
 readdiru:          syscall2 SYS_READDIR
+getpidu:           syscall0 SYS_GETPID
+procinfou:         syscall2 SYS_PROCINFO

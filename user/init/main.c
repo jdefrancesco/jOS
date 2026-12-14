@@ -15,14 +15,14 @@ int main(void)
         if (pid == 0) {
             execu(SHELL_PATH, argv);
             printf("init: cannot run %s\n", SHELL_PATH);
-            exitu();
+            exitu(EXIT_FAILURE);
         }
         if (pid < 0) {
             printf("init: fork failed\n");
             sleepu(RETRY_TICKS);
             continue;
         }
-        waitu(pid);
+        waitu(pid, NULL);
     }
     return 0;
 }

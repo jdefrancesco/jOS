@@ -1,8 +1,13 @@
 // proctest - exercises the process life cycle for the end-to-end tests.
 //  1. exec rejects argument lists the kernel cannot accept, and we keep
 //     running (a wrongly accepted one would replace us with echo).
-//  2. Waiting on a process that is not our child fails instead of hanging.
-//  3. A child that outlives its parent is still reaped when it exits.
+//  2. A child's exit status reaches its parent (the child exits with its
+//     own getpid(), checking that too), and a bad status pointer fails
+//     without losing the child.
+//  3. Waiting on a process that is not our child fails instead of hanging.
+//  4. A child that outlives its parent is still reaped when it exits.
+// "proctest fault" instead reports the exit status of a child killed by a
+// page fault.
 #include "lib.h"
 
 #define INIT_PID 1
@@ -10,6 +15,7 @@
 #define TARGET "echo"
 #define KERNEL_ADDRESS 0xffff800000200000ULL // not user memory
 #define LONG_ARG_LEN (MAX_ARG_BYTES / 2)
+#define FAULT_ARG "fault"
 
 static void check_exec_rejects_bad_args(void)
 {
@@ -32,13 +38,51 @@ static void check_exec_rejects_bad_args(void)
     printf("exec bad arg: %d\n", (int64_t)execu(TARGET, bad_arg));
 }
 
-int main(void)
+static void check_exit_status(void)
+{
+    int status = -1;
+    int pid = forku();
+    int ok;
+
+    if (pid == 0) {
+        exitu(getpidu());
+    }
+    ok = pid > 0 && getpidu() != pid && waitu(pid, &status) == pid && status == pid;
+    printf("exit status: %s\n", ok ? "ok" : "bad");
+
+    pid = forku();
+    if (pid == 0) {
+        exitu(EXIT_SUCCESS);
+    }
+    ok = pid > 0 && waitu(pid, (int *)KERNEL_ADDRESS) == -1 && waitu(pid, NULL) == pid;
+    printf("wait bad status: %s\n", ok ? "ok" : "bad");
+}
+
+static void report_fault_status(void)
+{
+    int status = -1;
+    int pid = forku();
+
+    if (pid == 0) {
+        *(volatile int *)KERNEL_ADDRESS = 0; // not ours: page fault
+        exitu(EXIT_SUCCESS);
+    }
+    waitu(pid, &status);
+    printf("fault status: %d\n", (int64_t)status);
+}
+
+int main(int argc, char *argv[])
 {
     int pid;
 
+    if (argc > 1 && strcmp(argv[1], FAULT_ARG) == 0) {
+        report_fault_status();
+        return 0;
+    }
     check_exec_rejects_bad_args();
+    check_exit_status();
 
-    printf("wait init: %d\n", (int64_t)waitu(INIT_PID));
+    printf("wait init: %d\n", (int64_t)waitu(INIT_PID, NULL));
 
     pid = forku();
     if (pid == 0) {

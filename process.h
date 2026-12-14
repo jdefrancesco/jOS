@@ -6,10 +6,16 @@
 #include "file.h"
 #include "exec_args.h"
 
+#define PROC_NAME_LEN 16
+
 struct process_t  {
     struct list_t *next;
     int pid;
     int state;
+    // What the program was run as (lower case, truncated), for ps.
+    char name[PROC_NAME_LEN];
+    // Set by exit() for the parent's wait() to collect.
+    int exit_status;
     // What a sleeping process waits for (a WAIT_* channel), or its own pid
     // once it is on the kill list waiting to be reaped.
     int wait;
@@ -60,6 +66,19 @@ struct tss_t {
 #define PROC_SLEEP 4
 #define PROC_KILLED 5
 
+// One process as reported to user space by SYS_PROCINFO. Keep in sync with
+// lib/lib.h.
+struct procinfo_t {
+    int32_t pid;
+    int32_t parent; // NO_PARENT if none
+    char state;     // 'R' running or ready, 'S' sleeping, 'Z' exited, 'I' starting
+    char name[PROC_NAME_LEN];
+};
+
+// Exit statuses the kernel chooses itself, following shell conventions.
+#define EXIT_NOT_EXECUTABLE 126
+#define EXIT_FAULT_BASE 128 // + the CPU exception vector, like a fatal signal
+
 #define IDLE_PID 0
 #define INIT_PID 1
 // parent of init and of orphans, whose parent exited before them.
@@ -78,8 +97,9 @@ void yield(void);
 void swap(uint64_t *prev, uint64_t next);
 void sleep(int wait);
 void wake_up(int wait);
-int wait(int pid);
-void exit(void);
+int wait(int pid, int *status);
+void exit(int status);
+int process_info(uint32_t cursor, struct procinfo_t *out);
 int fork(void);
 int exec(const char *path, const struct exec_args_t *args);
 #endif

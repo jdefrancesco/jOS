@@ -79,15 +79,27 @@ sys_sleep(int64_t* argptr)
 static int64_t
 sys_exit(int64_t *argptr)
 {
-    (void)argptr;
-    exit();
+    exit((int)argptr[0]);
     return 0;
 }
 
+// wait(pid, status): status is a user pointer to an int, or 0.
 static int64_t
 sys_wait(int64_t *argptr)
 {
-    return wait((int)argptr[0]);
+    uint64_t status_ptr = (uint64_t)argptr[1];
+    int status = 0;
+    int pid;
+
+    // Check before waiting, so a bad pointer never costs the child.
+    if (status_ptr != 0 && !is_user_range(status_ptr, sizeof(int))) {
+        return -1;
+    }
+    pid = wait((int)argptr[0], &status);
+    if (pid > 0 && status_ptr != 0) {
+        *(int *)status_ptr = status;
+    }
+    return pid;
 }
 
 static int64_t
@@ -190,6 +202,22 @@ static int64_t sys_readdir(int64_t *argptr)
     return file_readdir((uint32_t)cursor, (struct dirent_t *)argptr[1]);
 }
 
+static int64_t sys_getpid(int64_t *argptr)
+{
+    (void)argptr;
+    return current_process()->pid;
+}
+
+static int64_t sys_procinfo(int64_t *argptr)
+{
+    int cursor = (int)argptr[0];
+
+    if (cursor < 0 || !is_user_range((uint64_t)argptr[1], sizeof(struct procinfo_t))) {
+        return -1;
+    }
+    return process_info((uint32_t)cursor, (struct procinfo_t *)argptr[1]);
+}
+
 static void register_call(enum syscall_nr_t nr, SYSTEMCALL handler, int64_t arg_count)
 {
     system_calls[nr].handler = handler;
@@ -200,8 +228,8 @@ void init_system_call(void)
 {
     register_call(SYS_WRITE, sys_write, 2);
     register_call(SYS_SLEEP, sys_sleep, 1);
-    register_call(SYS_EXIT, sys_exit, 0);
-    register_call(SYS_WAIT, sys_wait, 1);
+    register_call(SYS_EXIT, sys_exit, 1);
+    register_call(SYS_WAIT, sys_wait, 2);
     register_call(SYS_KEYBOARD_READ, sys_keyboard_read, 0);
     register_call(SYS_TOTAL_MEM, sys_get_total_mem, 0);
     register_call(SYS_OPEN, sys_open, 1);
@@ -211,6 +239,8 @@ void init_system_call(void)
     register_call(SYS_FORK, sys_fork, 0);
     register_call(SYS_EXEC, sys_exec, 2);
     register_call(SYS_READDIR, sys_readdir, 2);
+    register_call(SYS_GETPID, sys_getpid, 0);
+    register_call(SYS_PROCINFO, sys_procinfo, 2);
 }
 
 void system_call(struct trap_frame_t *tf)

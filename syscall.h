@@ -18,6 +18,8 @@ enum syscall_nr_t {
     SYS_FORK = 10,
     SYS_EXEC = 11,
     SYS_READDIR = 12,
+    SYS_GETPID = 13,
+    SYS_PROCINFO = 14,
     SYS_COUNT
 };
 

@@ -54,6 +54,19 @@ static struct process_t *find_process(int pid)
     return NULL;
 }
 
+// Record what a process was run as: lower case (FAT names are not case
+// sensitive), truncated to fit.
+static void set_name(struct process_t *proc, const char *name)
+{
+    size_t i;
+
+    for (i = 0; i + 1 < PROC_NAME_LEN && name[i] != '\0'; i++) {
+        char ch = name[i];
+        proc->name[i] = (ch >= 'A' && ch <= 'Z') ? (char)(ch - 'A' + 'a') : ch;
+    }
+    proc->name[i] = '\0';
+}
+
 struct process_t *current_process(void)
 {
     return pc.curr_process;
@@ -144,6 +157,7 @@ static void init_idle_process(void)
     ASSERT(idle == &process_table[0]);
     idle->pid = IDLE_PID;
     idle->parent = NO_PARENT;
+    set_name(idle, "idle");
     idle->state = PROC_RUNNING;
     idle->page_map = P2V(read_cr3());
     idle->stack = BOOT_STACK_TOP - STACK_SIZE;
@@ -171,6 +185,7 @@ static void init_user_process(void)
     ASSERT(has_args);
     // init's page is not mapped yet, so write its stack through the kernel.
     start_program(proc->tf, image + PAGE_SIZE, &args);
+    set_name(proc, INIT_PATH);
 
     proc->state = PROC_READY;
     append_list_tail(&pc.ready_list, (struct list_t *)proc);
@@ -280,7 +295,7 @@ static void reap_orphans(void)
     }
 }
 
-void exit(void)
+void exit(int status)
 {
     struct process_t *process = pc.curr_process;
 
@@ -293,6 +308,7 @@ void exit(void)
     orphan_children(process->pid);
     // We are not KILLED yet, so this never frees the stack we run on.
     reap_orphans();
+    process->exit_status = status;
     process->state = PROC_KILLED;
     // Reapers find us on the kill list by PID.
     process->wait = process->pid;
@@ -302,9 +318,10 @@ void exit(void)
     schedule();
 }
 
-// Wait for child process pid to exit and free its resources. Returns pid,
-// or -1 if pid is not a child of the caller.
-int wait(int pid)
+// Wait for child process pid to exit, store its exit status in *status
+// (unless status is NULL) and free its resources. Returns pid, or -1 if pid
+// is not a child of the caller.
+int wait(int pid, int *status)
 {
     struct process_t *self = pc.curr_process;
 
@@ -315,6 +332,9 @@ int wait(int pid)
             return -1;
         }
         if (child->state == PROC_KILLED) {
+            if (status != NULL) {
+                *status = child->exit_status;
+            }
             reap(child);
             return pid;
         }
@@ -342,6 +362,7 @@ int fork(void)
     }
 
     file_dup_all(child, parent);
+    memcpy(child->name, parent->name, PROC_NAME_LEN);
     memcpy(child->tf, parent->tf, sizeof(struct trap_frame_t));
     child->tf->rax = 0;
     child->state = PROC_READY;
@@ -367,9 +388,45 @@ int exec(const char *path, const struct exec_args_t *args)
     memset((void *)USER_BASE, 0, PAGE_SIZE);
     if (file_load(path, (void *)USER_BASE, USER_IMAGE_MAX) != size) {
         printk("[exec] %s is corrupt\n", path);
-        exit();
+        exit(EXIT_NOT_EXECUTABLE);
     }
 
     start_program(process->tf, (uint8_t *)USER_END, args);
+    set_name(process, path);
+    return 0;
+}
+
+static char state_letter(int state)
+{
+    switch (state) {
+    case PROC_RUNNING:
+    case PROC_READY:
+        return 'R';
+    case PROC_SLEEP:
+        return 'S';
+    case PROC_KILLED:
+        return 'Z';
+    default:
+        return 'I';
+    }
+}
+
+// Fill out with the first process in the table at or after slot cursor.
+// Returns the cursor for the next call, or 0 when there are no more.
+int process_info(uint32_t cursor, struct procinfo_t *out)
+{
+    for (uint32_t slot = cursor; slot < NUM_PROC; slot++) {
+        struct process_t *proc = &process_table[slot];
+
+        if (proc->state == PROC_UNUSED) {
+            continue;
+        }
+        memset(out, 0, sizeof(*out));
+        out->pid = proc->pid;
+        out->parent = proc->parent;
+        out->state = state_letter(proc->state);
+        memcpy(out->name, proc->name, PROC_NAME_LEN);
+        return (int)slot + 1;
+    }
     return 0;
 }
