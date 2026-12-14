@@ -51,9 +51,9 @@ class ShellTest(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.vm.__exit__(None, None, None)
 
-    def test_boot_mounts_ramdisk_and_starts_shell(self) -> None:
+    def test_boot_mounts_the_ata_disk_and_starts_shell(self) -> None:
         screen = self.vm.screen_text()
-        self.assertIn("File system: FAT16 ramdisk", screen)
+        self.assertIn("File system: FAT16 on ATA disk", screen)
         self.assertIn(PROMPT, screen)
 
     def test_ls_lists_every_file_on_the_disk(self) -> None:
@@ -169,9 +169,14 @@ class BootEnvironmentTest(unittest.TestCase):
             vm.wait_for_prompt(timeout=BOOT_TIMEOUT_S)
             self.assertEqual(vm.run_command("totalmem"), ["Total memory: 63MB"])
 
-    def test_loader_reports_missing_ram_for_ramdisk(self) -> None:
+    def test_kernel_reports_too_little_ram_to_start_init(self) -> None:
         with boot(memory_mb=16) as vm:
-            vm.wait_for("jOS loader: not enough RAM for the ramdisk", timeout=BOOT_TIMEOUT_S)
+            vm.wait_for("[FATAL] Not enough memory to start INIT", timeout=BOOT_TIMEOUT_S)
+
+    def test_kernel_reports_too_little_ram_for_its_page_tables(self) -> None:
+        with boot(memory_mb=8) as vm:
+            vm.wait_for("[FATAL] Not enough memory for the kernel page tables",
+                        timeout=BOOT_TIMEOUT_S)
 
     def test_loader_reports_missing_cpu_features(self) -> None:
         with boot(cpu="qemu64") as vm:
