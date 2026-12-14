@@ -140,11 +140,17 @@ static void __attribute__((noreturn)) fail_kernel_map(void)
     ASSERT(0);
 }
 
+// Bytes of physical memory the kernel map covers, from address 0.
+static uint64_t kernel_map_size(void)
+{
+    return LARGE_PAGE_UP(V2P(memory_end));
+}
+
 // Replace the boot page tables: map RAM from physical 0 up to the last free
 // frame (rounded up to 2 MiB) at KERN_BASE, and nothing at low addresses.
 void init_kvm(void)
 {
-    uint64_t size = LARGE_PAGE_UP(V2P(memory_end));
+    uint64_t size = kernel_map_size();
 
     kernel_map = (uint64_t)kalloc();
     if (kernel_map == 0) {
@@ -157,4 +163,14 @@ void init_kvm(void)
     }
     switch_vm(kernel_map);
     printk("Memory Manager initialized...\n");
+}
+
+const void *phys_to_virt(uint64_t pa, uint64_t size)
+{
+    uint64_t mapped = kernel_map_size();
+
+    if (pa > mapped || size > mapped - pa) {
+        return NULL;
+    }
+    return (const void *)P2V(pa);
 }

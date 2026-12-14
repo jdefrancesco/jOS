@@ -23,6 +23,7 @@ enum syscall_nr_t {
     SYS_CREATE = 15,
     SYS_REMOVE = 16,
     SYS_FREE_MEM = 17,
+    SYS_SHUTDOWN = 18,
     SYS_COUNT
 };
 

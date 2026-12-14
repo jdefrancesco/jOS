@@ -27,19 +27,20 @@ targets need only a host C compiler, Python 3 and QEMU.
 | [tests/test_ata.c](../tests/test_ata.c) | C on the host | `ata.c` against a simulated drive: IDENTIFY, reads and writes, batching, cache flushes, bounds, errors, hangs and resets |
 | [tests/test_exec_args.c](../tests/test_exec_args.c) | C on the host | `exec_args.c`: argument limits and the stack layout `main` sees |
 | [tests/test_vm.c](../tests/test_vm.c) | C on the host | `vm.c`: the kernel map's 2 MiB pages, the shared kernel half, the user layout and its guard page, user pointer checks, fork's copy, freeing, and running out of memory at every allocation |
+| [tests/test_acpi.c](../tests/test_acpi.c) | C on the host | `acpi.c`: finding the RSDP, RSDT, FADT and the DSDT's `_S5_` package in a fake physical memory, corrupt and truncated tables, and the port writes that power off |
 | [tests/test_mkimg.py](../tests/test_mkimg.py) | Python `unittest` | `tools/mkimg.py`: 8.3 names, CHS encoding, image layout and FAT16 sizing, rejected inputs |
-| [tests/test_e2e.py](../tests/test_e2e.py) | Python + QEMU, then `fsck` | The whole system through the shell: boot, every program, process life cycle, exit statuses, `>` and `rm`, the file calls (through `filetest`), process memory (through `memtest`), files surviving a reboot, running in 3 MiB of RAM, and a CPU without the features the loader needs |
+| [tests/test_e2e.py](../tests/test_e2e.py) | Python + QEMU, then `fsck` | The whole system through the shell: boot, every program, process life cycle, exit statuses, `>` and `rm`, the file calls (through `filetest`), process memory (through `memtest`), powering off and failing to, files surviving a reboot, running in 3 MiB of RAM, and a CPU without the features the loader needs |
 
 The C tests are built with `-fsanitize=address,undefined`, so a buffer
 overrun or undefined behaviour fails the run even when the checks pass.
-Line coverage of `fat16.c`, `fat16_write.c`, `ata.c`, `exec_args.c` and
-`vm.c` is about 97%.
+Line coverage of `fat16.c`, `fat16_write.c`, `ata.c`, `exec_args.c`,
+`vm.c` and `acpi.c` is about 97%.
 
 ### Why kernel code can run on the host
 
-`fat16.c`, `fat16_write.c`, `ata.c`, `exec_args.c` and `vm.c` avoid the
-kernel's headers that clash with the C library, so a normal compiler can
-build them:
+`fat16.c`, `fat16_write.c`, `ata.c`, `exec_args.c`, `vm.c` and `acpi.c`
+avoid the kernel's headers that clash with the C library, so a normal
+compiler can build them:
 
 - **`fat16.c`** depends only on `<stdint.h>` and `<stdbool.h>`, and reads
   sectors through a callback. The test passes a fake disk, a byte array
@@ -95,6 +96,12 @@ build them:
   unsigned arithmetic, so the page tables hold "physical" addresses that
   convert straight back to the arena. The test reads the tables with its
   own walker rather than `vm.c`'s.
+- **`acpi.c`** reads physical memory through a callback and needs only
+  `io.h`. The test lays the ACPI tables out in a byte array standing in for
+  physical memory, and its callback hands out a heap copy of exactly the
+  bytes asked for, so AddressSanitizer catches any read past a mapping. It
+  defines `in_word` and `out_word` as two fake PM1 control registers that
+  log every write. See [power off](power.md#tests).
 
 ### The QEMU harness
 
@@ -109,10 +116,16 @@ controls it over QMP, QEMU's JSON control socket:
 - **Commands:** `run_command(cmd)` types the command, waits until the
   echoed line appears, presses Enter, waits for the next prompt, and
   returns the lines in between.
+- **Power-off:** `wait_for_shutdown()` waits for QMP's `SHUTDOWN` event and
+  for QEMU to exit, and returns the event's reason: `guest-shutdown` for an
+  ACPI power-off, `guest-reset` for a triple fault (`-no-reboot` turns
+  resets into exits). `QemuVM(..., acpi=False)` boots with
+  `-machine acpi=off`, a machine without ACPI tables.
 
 `ShellTest` boots one VM for the whole class and runs commands in it.
 `ConsoleTest` boots a fresh VM per test for tests that clear the screen,
-which would wipe what other tests read off the shared one.
+which would wipe what other tests read off the shared one. `PowerTest` does
+the same for tests that run `shutdown`.
 `BootEnvironmentTest` boots a fresh VM per test with a different RAM size
 or CPU model. `WritableDiskTest` copies the image and boots the copy with
 `snapshot=False`, so what the guest writes stays on it. One test writes
@@ -139,9 +152,9 @@ the image and the CPU model, which is useful for testing a copy of the image.
 - **End-to-end tests** for a new program go in `ShellTest`. A test there
   that makes files must remove them again (`self.addCleanup`), because the
   VM is shared and the `ls` test checks every file on the disk. Tests that
-  clear the screen go in `ConsoleTest`, boot conditions (RAM, CPU, disk) in
-  `BootEnvironmentTest`, and tests that need writes to last in
-  `WritableDiskTest`.
+  clear the screen go in `ConsoleTest`, ones that power off in `PowerTest`,
+  boot conditions (RAM, CPU, disk) in `BootEnvironmentTest`, and tests that
+  need writes to last in `WritableDiskTest`.
 
 ## Debugging
 

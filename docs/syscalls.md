@@ -85,6 +85,7 @@ caller meant, and a range that passed the check cannot fault.
 | 15 | `int createu(const char *path)` | fd, or -1 | Creates the file, or empties it if it exists, and opens it. -1 for a bad name, a full disk or root directory, or no free fd |
 | 16 | `int removeu(const char *path)` | 0, or -1 | Removes the file. -1 if it is missing or any process has it open |
 | 17 | `int64_t freememu(void)` | bytes | Memory the kernel can still hand out, in whole 4 KiB frames. The tests use it to check for leaks |
+| 18 | `int shutdownu(void)` | never on success; -1 | Powers the machine off through ACPI. -1 if the firmware's tables cannot be read, or if the machine is still running a second after being asked to stop. See [power off](power.md) |
 
 [Processes](processes.md#the-process-life-cycle) has the details of `fork`,
 `exec`, `exit` and `wait`, and [storage](storage.md#file-descriptors) has the

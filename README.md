@@ -22,7 +22,7 @@ make            # build build/jos.img
 make run        # boot it in QEMU (console also mirrored to this terminal)
 make bochs      # boot it in Bochs
 make test       # host unit tests + QEMU end-to-end tests
-make coverage   # coverage of the host-tested FAT16 code
+make coverage   # coverage of the host-tested kernel code
 ```
 
 The boot page tables use 1 GiB pages, so QEMU needs `-cpu qemu64,+pdpe1gb`
@@ -30,7 +30,8 @@ The boot page tables use 1 GiB pages, so QEMU needs `-cpu qemu64,+pdpe1gb`
 
 At the `[jsh ]$` prompt, type the name of any program on the disk followed
 by its arguments (`ls`, `ps`, `echo hi there`, `cat motd.txt`, `clear`, ...),
-`help`, or `exit` (init starts a fresh shell). `$?` expands to the exit status of the
+`help`, or `exit` (init starts a fresh shell). `shutdown` powers the machine
+off, which also closes QEMU or Bochs. `$?` expands to the exit status of the
 last command: what its `main` returned, 127 if it was not found, or 128 plus
 the CPU exception number if it crashed. `echo hi > a.txt` writes a file on
 the disk (`> FILE` replaces what it held) and `rm a.txt` removes it; files
@@ -87,15 +88,16 @@ the arguments. Pointers must lie in the caller's mapped user memory.
 
 | # | Call | # | Call |
 | --- | ---- | --- | ---- |
-| 0 | write(fd, buf, len) | 9 | close(fd) |
-| 1 | sleep(ticks) | 10 | fork() |
-| 2 | exit(status) | 11 | exec(path, argv) |
-| 3 | wait(pid, status) | 12 | readdir(cursor, dirent) |
-| 4 | keyboard_read() | 13 | getpid() |
-| 5 | total_memory() | 14 | procinfo(cursor, info) |
-| 6 | open(path) | 15 | create(path) |
-| 7 | read(fd, buf, len) | 16 | remove(path) |
-| 8 | fsize(fd) | 17 | free_memory() |
+| 0 | write(fd, buf, len) | 10 | fork() |
+| 1 | sleep(ticks) | 11 | exec(path, argv) |
+| 2 | exit(status) | 12 | readdir(cursor, dirent) |
+| 3 | wait(pid, status) | 13 | getpid() |
+| 4 | keyboard_read() | 14 | procinfo(cursor, info) |
+| 5 | total_memory() | 15 | create(path) |
+| 6 | open(path) | 16 | remove(path) |
+| 7 | read(fd, buf, len) | 17 | free_memory() |
+| 8 | fsize(fd) | 18 | shutdown() |
+| 9 | close(fd) |  |  |
 
 Arguments, return values and how to add a call: [docs/syscalls.md](docs/syscalls.md).
 

@@ -6,6 +6,8 @@ global memmove
 global memcmp
 global out_byte
 global in_byte
+global out_word
+global in_word
 global in_words
 global out_words
 
@@ -59,6 +61,19 @@ out_byte:
 in_byte:
 	mov rdx, rdi
 	in al, dx
+	ret
+
+; void out_word(uint16_t port (rdi), uint16_t value (rsi))
+out_word:
+	mov rdx, rdi
+	mov rax, rsi
+	out dx, ax
+	ret
+
+; uint16_t in_word(uint16_t port (rdi))
+in_word:
+	mov rdx, rdi
+	in ax, dx
 	ret
 
 ; void in_words(uint16_t port (rdi), void *buffer (rsi), uint32_t count (edx))

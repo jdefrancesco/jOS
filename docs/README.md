@@ -20,6 +20,7 @@ it describes.
 | [Processes](processes.md) | The process table, scheduling, `fork`/`exec`/`exit`/`wait`, exit statuses |
 | [System calls](syscalls.md) | The `int 0x80` interface, every call, and how to add one |
 | [Storage](storage.md) | The disk image, the ATA PIO driver, the FAT16 reader and file descriptors |
+| [Power off](power.md) | How `shutdown` finds the ACPI tables and turns the machine off |
 | [User space](userspace.md) | How programs are built and started, the C library, the shell |
 | [Testing](testing.md) | Unit, image and QEMU tests, and how to debug a failure |
 

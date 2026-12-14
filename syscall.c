@@ -9,6 +9,7 @@
 #include "vm.h"
 #include "file.h"
 #include "exec_args.h"
+#include "acpi.h"
 
 // User programs call int 0x80 with rax = syscall number, rdi = argument
 // count and rsi = pointer to an array of 64-bit arguments on their stack.
@@ -17,6 +18,9 @@
 // handlers truncate them to the declared type first.
 
 #define PATH_MAX_LEN 64
+// How long shutdown waits for the power to go: a second, at the timer's
+// 100 Hz (kernel.asm).
+#define POWER_OFF_WAIT_TICKS 100
 
 struct syscall_entry_t {
     SYSTEMCALL handler;
@@ -59,20 +63,20 @@ sys_write(int64_t *argptr)
     return file_write(current_process(), (int)argptr[0], (const void *)argptr[1], size);
 }
 
+// Let other processes run until count timer ticks have passed.
+static void sleep_ticks(uint64_t count)
+{
+    uint64_t start = get_ticks();
+
+    while (get_ticks() - start < count) {
+        sleep(WAIT_TIMER);
+    }
+}
+
 static int64_t
 sys_sleep(int64_t* argptr)
 {
-    uint64_t old_ticks;
-    uint64_t ticks;
-    uint64_t sleep_ticks = argptr[0];
-
-    ticks = get_ticks();
-    old_ticks = ticks;
-
-    while (ticks - old_ticks < sleep_ticks) {
-       sleep(WAIT_TIMER);
-       ticks = get_ticks();
-    }
+    sleep_ticks((uint64_t)argptr[0]);
     return 0;
 }
 
@@ -120,6 +124,21 @@ static int64_t sys_free_mem(int64_t *argptr)
 {
     (void)argptr;
     return (int64_t)get_free_mem();
+}
+
+// shutdown(): power the machine off. Returns -1 if it cannot, or if it is
+// still running a second after being asked to.
+static int64_t sys_shutdown(int64_t *argptr)
+{
+    struct acpi_s5_t s5;
+
+    (void)argptr;
+    if (acpi_find_s5(phys_to_virt, &s5) != ACPI_OK) {
+        return -1;
+    }
+    acpi_enter_s5(&s5);
+    sleep_ticks(POWER_OFF_WAIT_TICKS);
+    return -1;
 }
 
 static int64_t sys_open(int64_t *argptr)
@@ -271,6 +290,7 @@ void init_system_call(void)
     register_call(SYS_CREATE, sys_create, 1);
     register_call(SYS_REMOVE, sys_remove, 1);
     register_call(SYS_FREE_MEM, sys_free_mem, 0);
+    register_call(SYS_SHUTDOWN, sys_shutdown, 0);
 }
 
 void system_call(struct trap_frame_t *tf)

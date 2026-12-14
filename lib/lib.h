@@ -63,6 +63,9 @@ unsigned char keyboard_readu(void);
 int get_total_memoryu(void);
 // Bytes of memory the kernel can still hand out, in 4 KiB frames.
 int64_t freememu(void);
+// Power the machine off, the way its ACPI tables say. Only returns (-1)
+// if the machine cannot be powered off.
+int shutdownu(void);
 
 // Files live in the root of the FAT16 boot disk; names are 8.3, any case.
 // Every descriptor can read and write. Calls that return a new fd use the

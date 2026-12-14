@@ -22,7 +22,7 @@ REPEATED_RUNS = 25  # well past NUM_PROC, so leaked processes would show up
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 # Every file on the disk, in the order the Makefile adds them.
 DISK_FILES = ["KERNEL.BIN", "INIT", "SH", "LS", "TOTALMEM", "PROCTEST", "ECHO", "CAT", "PS", "RM",
-              "FILETEST", "MEMTEST", "CLEAR", "MOTD.TXT"]
+              "FILETEST", "MEMTEST", "CLEAR", "SHUTDOWN", "MOTD.TXT"]
 PROCTEST_OUTPUT = [
     "exec too many args: -1",
     "exec args too long: -1",
@@ -65,8 +65,8 @@ with open(os.path.join(ROOT, "rootfs", "motd.txt"), encoding="ascii") as motd_fi
     MOTD = motd_file.read().splitlines()
 
 
-def boot(memory_mb: int = 1024, cpu: str = CPU) -> QemuVM:
-    return QemuVM(IMAGE, memory_mb=memory_mb, cpu=cpu)
+def boot(memory_mb: int = 1024, cpu: str = CPU, acpi: bool = True) -> QemuVM:
+    return QemuVM(IMAGE, memory_mb=memory_mb, cpu=cpu, acpi=acpi)
 
 
 def check_memtest(test: unittest.TestCase, vm: QemuVM) -> None:
@@ -287,6 +287,24 @@ class ConsoleTest(unittest.TestCase):
             self.assertIn(f"{'FF.TXT':<{LS_NAME_WIDTH}}1", vm.run_command("ls"))
             self.assertEqual(vm.run_command("cat ff.txt"), [])
             self.assertEqual(vm.screen_lines(), [PROMPT])
+
+
+class PowerTest(unittest.TestCase):
+    """Tests that end the VM, so each boots its own."""
+
+    def test_shutdown_powers_the_machine_off(self) -> None:
+        with boot() as vm:
+            vm.wait_for_prompt(timeout=BOOT_TIMEOUT_S)
+            vm.type("shutdown\n")
+            self.assertEqual(vm.wait_for_shutdown(), "guest-shutdown")
+
+    def test_shutdown_reports_a_machine_it_cannot_power_off(self) -> None:
+        with boot(acpi=False) as vm:
+            vm.wait_for_prompt(timeout=BOOT_TIMEOUT_S)
+            self.assertEqual(vm.run_command("shutdown"),
+                             ["shutdown: this machine cannot be powered off"])
+            self.assertEqual(vm.run_command("echo $?"), ["1"])
+            self.assertEqual(vm.run_command("echo still running"), ["still running"])
 
 
 class BootEnvironmentTest(unittest.TestCase):

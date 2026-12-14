@@ -46,6 +46,7 @@ class Qmp:
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._sock.connect(path)
         self._buf = b""
+        self._events: list[dict] = []  # events that arrived while waiting for replies
         self._read()  # greeting
         self.command("qmp_capabilities")
 
@@ -65,10 +66,34 @@ class Qmp:
         self._sock.sendall(json.dumps(message).encode() + b"\n")
         while True:
             reply = self._read()
+            if "event" in reply:
+                self._events.append(reply)
+                continue
             if "error" in reply:
                 raise QmpError(f"{name}: {reply['error']}")
             if "return" in reply:
                 return reply["return"]
+
+    def wait_for_event(self, name: str, timeout: float) -> dict:
+        """Return the first event called name, waiting up to timeout seconds."""
+        deadline = time.monotonic() + timeout
+        try:
+            while True:
+                for event in self._events:
+                    if event["event"] == name:
+                        return event
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise AssertionError(f"timed out waiting for the QMP event {name}")
+                self._sock.settimeout(remaining)
+                try:
+                    message = self._read()
+                except socket.timeout:
+                    continue
+                if "event" in message:
+                    self._events.append(message)
+        finally:
+            self._sock.settimeout(None)
 
     def close(self) -> None:
         self._sock.close()
@@ -90,11 +115,13 @@ class QemuVM:
     """A jOS VM. Use as a context manager so QEMU is always shut down."""
 
     def __init__(self, image: str, memory_mb: int = 1024,
-                 cpu: str = "qemu64,+pdpe1gb", snapshot: bool = True) -> None:
+                 cpu: str = "qemu64,+pdpe1gb", snapshot: bool = True, acpi: bool = True) -> None:
         """With snapshot (the default) the guest's disk writes are thrown away
-        when QEMU exits; without it they go to image."""
+        when QEMU exits; without it they go to image. Without acpi the
+        machine has no ACPI tables or power management to turn it off."""
         self._image = image
         self._snapshot = snapshot
+        self._acpi = acpi
         self._memory_mb = memory_mb
         self._cpu = cpu
         self._tmp = ""
@@ -108,7 +135,8 @@ class QemuVM:
         self._proc = subprocess.Popen(
             ["qemu-system-x86_64", "-drive", drive,
              "-m", str(self._memory_mb), "-cpu", self._cpu, "-display", "none",
-             "-no-reboot", "-qmp", f"unix:{qmp_path},server,nowait"],
+             "-no-reboot", "-qmp", f"unix:{qmp_path},server,nowait"]
+            + ([] if self._acpi else ["-machine", "acpi=off"]),
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         deadline = time.monotonic() + SOCKET_WAIT_S
         while not os.path.exists(qmp_path):
@@ -121,12 +149,13 @@ class QemuVM:
 
     def __exit__(self, exc_type: type[BaseException] | None, exc: BaseException | None,
                  tb: TracebackType | None) -> None:
-        try:
-            if self._qmp is not None:
+        if self._qmp is not None:
+            try:
                 self._qmp.command("quit")
+            except (OSError, QmpError):
+                pass  # QEMU has already gone: the guest powered off
+            finally:
                 self._qmp.close()
-        except (OSError, QmpError):
-            pass
         if self._proc is not None:
             try:
                 self._proc.wait(timeout=5)
@@ -141,6 +170,16 @@ class QemuVM:
         if self._qmp is None:
             raise RuntimeError("VM is not running")
         return self._qmp.command(name, **arguments)
+
+    def wait_for_shutdown(self, timeout: float = 10.0) -> str:
+        """Wait for the guest to stop QEMU, and return why it stopped: QMP's
+        SHUTDOWN reason, such as "guest-shutdown" for a power-off (a triple
+        fault gives "guest-reset", as -no-reboot turns resets into exits)."""
+        if self._qmp is None or self._proc is None:
+            raise RuntimeError("VM is not running")
+        reason = str(self._qmp.wait_for_event("SHUTDOWN", timeout)["data"]["reason"])
+        self._proc.wait(timeout)
+        return reason
 
     def type(self, text: str) -> None:
         for ch in text:

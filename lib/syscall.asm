@@ -23,6 +23,7 @@ Section .text
 %define SYS_CREATE         15
 %define SYS_REMOVE         16
 %define SYS_FREE_MEM       17
+%define SYS_SHUTDOWN       18
 
 ; EXPORT These symbolS
 global writeu
@@ -43,6 +44,7 @@ global procinfou
 global createu
 global removeu
 global freememu
+global shutdownu
 
 ; syscall0 NR
 %macro syscall0 1
@@ -110,3 +112,4 @@ procinfou:         syscall2 SYS_PROCINFO
 createu:           syscall1 SYS_CREATE
 removeu:           syscall1 SYS_REMOVE
 freememu:          syscall0 SYS_FREE_MEM
+shutdownu:         syscall0 SYS_SHUTDOWN

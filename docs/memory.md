@@ -216,6 +216,10 @@ After that:
 - **All usable RAM is reachable.** The kernel reaches any physical page,
   including the VGA text buffer at `P2V(0xb8000)`, by adding `KERN_BASE`.
   This is how it zeroes and copies frames that belong to other processes.
+  Memory the firmware keeps for itself is reachable too when it lies below
+  that end, as the BIOS areas and QEMU's ACPI tables do. `phys_to_virt(pa,
+  size)` returns the kernel address of a physical range, or NULL if the map
+  does not cover all of it (see [power off](power.md)).
 - **Every process shares the kernel half.** `setup_kvm()` calls `new_vm()`,
   which copies the kernel map's PML4 entries 256-511 into a new PML4. Both
   then point at the same PDPT, so a process pays one frame for its PML4 and

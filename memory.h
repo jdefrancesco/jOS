@@ -65,6 +65,10 @@ uint64_t get_total_mem(void);
 uint64_t get_free_mem(void);
 
 void init_kvm(void);
+// The kernel's address for size bytes of physical memory at pa, or NULL if
+// the kernel map does not cover them all (it maps RAM up to the last free
+// frame, rounded up to 2 MiB, and so the BIOS areas below 1 MiB too).
+const void *phys_to_virt(uint64_t pa, uint64_t size);
 // A new page map holding only the kernel's half, or 0 if out of memory.
 uint64_t setup_kvm(void);
 void switch_vm(uint64_t map);

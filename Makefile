@@ -4,7 +4,8 @@
 #   make run        boot it in QEMU
 #   make bochs      boot it in Bochs (see bochsrc)
 #   make test       host unit tests + QEMU end-to-end tests
-#   make coverage   line coverage of the host-tested code (fat16*.c, exec_args.c, ata.c)
+#   make coverage   line coverage of the host-tested code (fat16*.c, exec_args.c, ata.c,
+#                   vm.c, acpi.c)
 #   make clean
 
 AS      := nasm
@@ -42,7 +43,7 @@ all: $(IMAGE)
 # kernel.asm must come first: the loader jumps to the start of the image.
 KERNEL_ASM := kernel.asm trap_asm.asm klib_asm.asm
 KERNEL_C   := main.c trap.c print.c debug.c memory.c vm.c process.c syscall.c \
-              klib.c keyboard.c ata.c fat16.c fat16_write.c file.c exec_args.c
+              klib.c keyboard.c ata.c fat16.c fat16_write.c file.c exec_args.c acpi.c
 KERNEL_OBJS := $(KERNEL_ASM:%.asm=$(BUILD)/kernel/%.o) $(KERNEL_C:%.c=$(BUILD)/kernel/%.o)
 KERNEL_BIN := $(BUILD)/kernel/kernel.bin
 
@@ -93,7 +94,7 @@ $(BUILD)/boot/loader.bin: $(BUILD)/boot/stage2.bin $(BUILD)/boot/loader_c.bin
 	cat $^ > $@
 
 # ---- user space ----------------------------------------------------------
-USER_PROGS := init sh ls totalmem proctest echo cat ps rm filetest memtest clear
+USER_PROGS := init sh ls totalmem proctest echo cat ps rm filetest memtest clear shutdown
 USER_CFLAGS := $(CFLAGS) -Ilib
 LIB_OBJS := $(BUILD)/lib/print.o $(BUILD)/lib/string.o $(BUILD)/lib/syscall.o $(BUILD)/lib/lib.o
 USER_LIB := $(BUILD)/lib/libjos.a
@@ -146,7 +147,7 @@ bochs: $(IMAGE)
 FIXTURE := $(BUILD)/test/fixture.img
 # Host unit tests: tests/test_NAME.c exercises NAME.c (plus any .c files
 # listed as extra prerequisites below).
-UNIT_TESTS := fat16 fat16_write exec_args ata vm
+UNIT_TESTS := fat16 fat16_write exec_args ata vm acpi
 # Partitions test_fat16_write saves for an outside check with fsck. The test
 # writes the same names every run, so nothing old is left to check.
 FSCK_DIR := $(BUILD)/test/fsck
@@ -175,6 +176,8 @@ $(BUILD)/test/test_fat16_write $(COV)/test_fat16_write: fat16.c fat16.h fat16_in
 $(BUILD)/test/test_fat16 $(COV)/test_fat16: fat16_internal.h
 # The VM test supplies kalloc/kfree and error_check itself.
 $(BUILD)/test/test_vm $(COV)/test_vm: memory.h debug.h
+# The ACPI test fakes physical memory and the port I/O acpi.c calls.
+$(BUILD)/test/test_acpi $(COV)/test_acpi: io.h
 
 test: test-unit test-e2e
 
@@ -193,6 +196,7 @@ test-unit: $(UNIT_TESTS:%=$(BUILD)/test/test_%) $(FIXTURE)
 	$(BUILD)/test/test_exec_args
 	$(BUILD)/test/test_ata
 	$(BUILD)/test/test_vm
+	$(BUILD)/test/test_acpi
 	$(PYTHON) tests/test_mkimg.py
 
 test-e2e: $(IMAGE)
@@ -205,9 +209,11 @@ coverage: $(UNIT_TESTS:%=$(COV)/test_%) $(FIXTURE)
 	LLVM_PROFILE_FILE=$(COV)/exec_args.profraw $(COV)/test_exec_args
 	LLVM_PROFILE_FILE=$(COV)/ata.profraw $(COV)/test_ata
 	LLVM_PROFILE_FILE=$(COV)/vm.profraw $(COV)/test_vm
+	LLVM_PROFILE_FILE=$(COV)/acpi.profraw $(COV)/test_acpi
 	xcrun llvm-profdata merge -o $(COV)/unit.profdata $(COV)/*.profraw
 	xcrun llvm-cov report $(COV)/test_fat16 -object $(COV)/test_fat16_write \
 	    -object $(COV)/test_exec_args -object $(COV)/test_ata -object $(COV)/test_vm \
+	    -object $(COV)/test_acpi \
 	    -instr-profile=$(COV)/unit.profdata $(UNIT_TESTS:%=%.c)
 
 clean:
