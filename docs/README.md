@@ -58,8 +58,9 @@ kernel at 0xffff800000200000
 
 ## Current limits
 
-- **Read-only files.** There is no write support yet, only the root
-  directory, and names must fit FAT 8.3.
+- **Read-only files.** The FAT16 layer can create, write and remove files,
+  but no system call uses it yet. Only the root directory is supported, and
+  names must fit FAT 8.3.
 - **2 MiB pages only.** Every allocation, including each page table, takes a
   whole 2 MiB page, so a process costs 14 MiB. See
   [memory](memory.md#what-a-process-costs).

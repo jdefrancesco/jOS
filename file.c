@@ -25,7 +25,7 @@ static struct file_t open_files[MAX_OPEN_FILES];
 
 void init_fs(void)
 {
-    struct fat16_disk_t disk = { ata_read, ata_init() };
+    struct fat16_disk_t disk = { ata_read, ata_init(), NULL }; // read-only for now
 
     if (disk.sector_count == 0) {
         printk("[FATAL] No ATA disk on the primary bus\n");

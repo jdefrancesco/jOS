@@ -1,8 +1,10 @@
 #ifndef _FAT16_H
 #define _FAT16_H
 
-// fat16 - read-only FAT16 on an MBR-partitioned disk, read sector by sector
-// through a caller-supplied function (the ATA driver, or a fake in tests).
+// fat16 - FAT16 on an MBR-partitioned disk, read sector by sector through a
+// caller-supplied function (the ATA driver, or a fake in tests). This header
+// covers mounting and reading; fat16_write.h adds creating, writing and
+// removing files.
 //
 // Shared by the stage 2 loader, the kernel and the host unit tests, so it
 // depends on nothing but <stdint.h>/<stdbool.h>. Every value read from the
@@ -19,6 +21,7 @@
 
 #define FAT16_ATTR_VOLUME_ID 0x08
 #define FAT16_ATTR_DIRECTORY 0x10
+#define FAT16_ATTR_ARCHIVE 0x20
 #define FAT16_ATTR_LFN 0x0F
 
 struct fat16_bpb_t {
@@ -62,10 +65,13 @@ struct fat16_dir_entry_t {
 
 // Read count sectors starting at lba into buffer. Returns false on error.
 typedef bool (*fat16_read_fn)(uint32_t lba, uint32_t count, void *buffer);
+// Write count sectors from buffer starting at lba. Returns false on error.
+typedef bool (*fat16_write_fn)(uint32_t lba, uint32_t count, const void *buffer);
 
 struct fat16_disk_t {
     fat16_read_fn read;
-    uint32_t sector_count; // the volume never reads at or beyond this
+    uint32_t sector_count; // the volume never reads or writes at or beyond this
+    fat16_write_fn write;  // NULL for a read-only volume
 };
 
 // The last sector read for one purpose.
@@ -79,13 +85,16 @@ struct fat16_sector_cache_t {
 // validated against its size at mount.
 struct fat16_volume_t {
     struct fat16_disk_t disk;
-    uint32_t fat_lba;
+    uint32_t fat_lba;             // the first FAT; the others follow it
+    uint32_t fat_count;
+    uint32_t sectors_per_fat;
     uint32_t root_lba;
     uint32_t data_lba;            // first sector of cluster 2
     uint32_t root_count;
     uint32_t sectors_per_cluster;
     uint32_t cluster_size;        // bytes
     uint32_t cluster_count;       // usable data clusters (2 .. cluster_count+1)
+    uint32_t next_free;           // where the search for a free cluster starts
     struct fat16_sector_cache_t fat_cache;
     struct fat16_sector_cache_t data_cache; // directory and partial data sectors
 };

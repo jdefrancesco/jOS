@@ -22,6 +22,7 @@ targets need only a host C compiler, Python 3 and QEMU.
 | Test | Kind | What it covers |
 | ---- | ---- | -------------- |
 | [tests/test_fat16.c](../tests/test_fat16.c) | C on the host | `fat16.c`: mounting, lookups, reads at every offset and size, corrupt boot sectors and chains, disk errors |
+| [tests/test_fat16_write.c](../tests/test_fat16_write.c) | C on the host, then `fsck` | `fat16_write.c`: creating, writing, emptying and removing files, full disk and directory, bad requests, and a failed disk read or write at every step of each operation |
 | [tests/test_ata.c](../tests/test_ata.c) | C on the host | `ata.c` against a simulated drive: IDENTIFY, reads and writes, batching, cache flushes, bounds, errors, hangs and resets |
 | [tests/test_exec_args.c](../tests/test_exec_args.c) | C on the host | `exec_args.c`: argument limits and the stack layout `main` sees |
 | [tests/test_mkimg.py](../tests/test_mkimg.py) | Python `unittest` | `tools/mkimg.py`: 8.3 names, CHS encoding, image layout and FAT16 sizing, rejected inputs |
@@ -29,12 +30,13 @@ targets need only a host C compiler, Python 3 and QEMU.
 
 The C tests are built with `-fsanitize=address,undefined`, so a buffer
 overrun or undefined behaviour fails the run even when the checks pass.
-Line coverage of `fat16.c`, `ata.c` and `exec_args.c` is about 97%.
+Line coverage of `fat16.c`, `fat16_write.c`, `ata.c` and `exec_args.c` is
+about 97%.
 
 ### Why kernel code can run on the host
 
-`fat16.c`, `ata.c` and `exec_args.c` avoid the kernel's headers, so a normal
-compiler can build them:
+`fat16.c`, `fat16_write.c`, `ata.c` and `exec_args.c` avoid the kernel's
+headers, so a normal compiler can build them:
 
 - **`fat16.c`** depends only on `<stdint.h>` and `<stdbool.h>`, and reads
   sectors through a callback. The test passes a fake disk, a byte array
@@ -43,6 +45,24 @@ compiler can build them:
   [tests/make_fixture.py](../tests/make_fixture.py) with `mkimg.py` itself.
   It holds `HELLO.TXT`, `PATTERN.BIN` (3000 bytes the test can recompute)
   and an empty file.
+- **`fat16_write.c`** is tested with `fat16.c`, on a private copy of the
+  same fixture for each test. The fake disk counts reads and writes and can
+  fail one chosen call of either kind. Results are checked three ways:
+  - files are read back through the same mount and again after a fresh
+    one, so neither stale caches nor data that never reached the disk can
+    pass;
+  - `image_check()` in [tests/fat_image.c](../tests/fat_image.c) parses the
+    FAT and root directory itself, not through `fat16.c`, and counts files
+    whose chain does not match their size,
+    clusters in use by no file, and FAT copies that disagree;
+  - `make test-unit` runs `fsck_msdos -n` (or `fsck.fat -n`) on three
+    partitions the test saves in `build/test/fsck/`: a mix of changes, a full
+    disk and a full root directory. `fsck_msdos` notices a size that
+    disagrees with a chain, but not FAT copies that differ, which is why
+    `image_check()` checks those.
+
+  The fault tests run each operation once per disk read or write it makes,
+  failing that one, and check the volume after each run.
 - **`ata.c`** needs only `io.h` and `print.h`. The test defines `in_byte`,
   `out_byte`, `in_words`, `out_words` and `printk` itself, as a model of an
   ATA drive that:

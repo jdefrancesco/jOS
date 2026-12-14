@@ -105,7 +105,7 @@ static bool fake_read(uint32_t lba, uint32_t count, void *buffer)
 static bool mount_failing(struct fat16_volume_t *vol, const uint8_t *bytes, uint64_t size,
                           uint32_t fail_lba)
 {
-    struct fat16_disk_t fake = { fake_read, (uint32_t)(size / SECTOR) };
+    struct fat16_disk_t fake = { fake_read, (uint32_t)(size / SECTOR), NULL };
 
     disk.bytes = bytes;
     disk.sectors = fake.sector_count;

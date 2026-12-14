@@ -26,7 +26,7 @@ static void fail(const char *reason)
 
 void loader_main(void)
 {
-    struct fat16_disk_t disk = { ata_read, ata_init() };
+    struct fat16_disk_t disk = { ata_read, ata_init(), NULL }; // the loader only reads
     struct fat16_volume_t volume;
     struct fat16_dir_entry_t kernel;
 

@@ -7,7 +7,8 @@ user programs        openu / readu / readdiru / execu
       │
 file.c               file descriptors and open files     (kernel only)
       │
-fat16.c              read-only FAT16 over a sector-read callback
+fat16.c              FAT16 mounting and reading, over a sector-read callback
+fat16_write.c        creating, writing and removing files (not used yet)
       │
 ata.c                polled ATA PIO driver, primary master, LBA28
       │
@@ -16,7 +17,7 @@ disk
 
 `fat16.c` and `ata.c` are also linked into the boot loader, so the loader
 and the kernel read the disk with the same code (see
-[boot](boot.md#4-loader-c-stage)).
+[boot](boot.md#4-loader-c-stage)). The loader leaves out `fat16_write.c`.
 
 ## Disk layout
 
@@ -138,12 +139,15 @@ Not supported: the slave drive, the secondary bus, LBA48 (disks larger than
 
 ```c
 typedef bool (*fat16_read_fn)(uint32_t lba, uint32_t count, void *buffer);
-struct fat16_disk_t { fat16_read_fn read; uint32_t sector_count; };
+typedef bool (*fat16_write_fn)(uint32_t lba, uint32_t count, const void *buffer);
+struct fat16_disk_t { fat16_read_fn read; uint32_t sector_count; fat16_write_fn write; };
 ```
 
-The kernel and loader pass `{ ata_read, ata_init() }`. The unit tests pass a
-fake disk that can fail chosen sectors. The module depends only on
-`<stdint.h>` and `<stdbool.h>`, so it also compiles on the host.
+The kernel and loader pass `{ ata_read, ata_init(), NULL }`: a `NULL` write
+function makes the volume read-only. The unit tests pass a fake disk that can
+fail chosen sectors. The module depends only on `<stdint.h>` and
+`<stdbool.h>`, so it also compiles on the host. Helpers shared with the
+write side are declared in [fat16_internal.h](../fat16_internal.h).
 
 ### Mounting
 
@@ -203,6 +207,59 @@ checks the cluster chain as it goes:
 Whole sectors are read straight into the caller's buffer; partial sectors go
 through the data cache.
 
+## Writing files
+
+[fat16_write.c](../fat16_write.c), declared in
+[fat16_write.h](../fat16_write.h), changes the root directory of a volume
+mounted with a write function. Nothing in the kernel calls it yet: the
+system calls come next.
+
+| Function | Does | Returns |
+| -------- | ---- | ------- |
+| `fat16_create(vol, path)` | makes an empty file, or empties the existing one and frees its clusters | its root directory index |
+| `fat16_write(vol, index, offset, buf, size)` | writes at `offset` (at most the file's size), growing the file | `size` |
+| `fat16_remove(vol, path)` | deletes the file and frees its clusters | 0 |
+
+On failure they return `FAT16_NOT_FOUND` (-1), `FAT16_IO_ERROR` (-2, a disk
+error or a corrupt chain), `FAT16_NO_SPACE` (-3, no free cluster or no free
+root directory entry), `FAT16_INVALID` (-4, a bad 8.3 name, a hole, a file
+past 4 GiB, or a name used by the volume label) or `FAT16_READ_ONLY` (-5).
+
+New entries get the ARCHIVE attribute and zero dates, as `mkimg.py` writes
+them; there is no clock to stamp them with. Free clusters are found by
+scanning the FAT, starting after the last cluster handed out.
+
+### Order of writes
+
+Every change goes to the disk at once, through the same two caches the
+reader uses: a sector is changed in its cache and written back, and the
+cache is dropped if the write fails. The writes are ordered so that a file
+never points at a free cluster:
+
+- **Growing a file:** the new clusters are allocated as a separate chain
+  that no file reaches, the data is written, and only then is the chain
+  linked onto the file's last cluster and the new size recorded.
+- **Emptying or removing a file:** its entry is changed (size 0, or marked
+  deleted) before its clusters are freed.
+- **FAT updates** go to every copy of the FAT. If one copy cannot be
+  written, the copies already written get the old value back, so the copies
+  never disagree.
+
+### When a disk write fails
+
+`fat16_write` is all or nothing: if any step fails, it frees the clusters it
+allocated and unlinks them, and the file keeps its old size. Bytes it had
+already overwritten in place stay overwritten. A failure while freeing
+clusters (in `fat16_create` or `fat16_remove`) stops part way: the file is
+already emptied or gone, and the clusters not yet freed are lost until a
+`fsck` reclaims them. They are never in use by two files.
+
+The unit tests check this by failing each disk read and write of each
+operation in turn (see [testing](testing.md)).
+
+Not supported: subdirectories, long names, timestamps, and writing past the
+end of a file (holes).
+
 ## File descriptors
 
 [file.c](../file.c) sits on top of FAT16 and is what the system calls use:
@@ -228,5 +285,6 @@ A disk error and a missing file both come back to user programs as -1
 console line shows what actually happened.
 
 Writing files is the next milestone. The driver can write sectors
-(`ata_write`); still to come are cluster allocation in the FAT, directory
-entry updates, and system calls to create, write and remove files.
+(`ata_write`) and the FAT16 layer can create, write and remove files
+([Writing files](#writing-files)); still to come are the system calls that
+use them.

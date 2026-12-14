@@ -1,35 +1,21 @@
-// fat16.c - read-only FAT16, reading the disk through vol->disk.read.
+// fat16.c - mounting and reading FAT16, through vol->disk.read. Writing is
+// in fat16_write.c.
 //
 // The disk is not trusted: mount validates the MBR and BPB against the disk
 // size, and reads validate each cluster chain before following it. Every
 // sector number is checked against the disk before it is read.
 #include <stddef.h>
 
-#include "fat16.h"
+#include "fat16_internal.h"
 
-#define SECTOR_SIZE FAT16_SECTOR_SIZE
 #define MBR_LBA 0
 #define MBR_SIGNATURE_OFFSET 510
 #define MBR_PART0_LBA_OFFSET (0x1BE + 8)
 #define MBR_PART0_SIZE_OFFSET (0x1BE + 12)
-#define DIR_ENTRY_SIZE 32
-#define ENTRIES_PER_SECTOR (SECTOR_SIZE / DIR_ENTRY_SIZE)
-#define FAT_ENTRY_SIZE 2
 #define MAX_SECTORS_PER_CLUSTER 128
 #define MAX_FAT_COUNT 4
 #define FAT16_MIN_CLUSTERS 4085
 #define FAT16_MAX_CLUSTERS 65524
-#define FIRST_DATA_CLUSTER 2
-#define FAT16_END_OF_CHAIN 0xFFF8
-#define ENTRY_END_OF_DIR 0x00 // this and every later entry are unused
-#define ENTRY_DELETED 0xE5
-#define NAME_LEN 8
-#define EXT_LEN 3
-
-static uint16_t read_u16(const uint8_t *p)
-{
-    return (uint16_t)(p[0] | (p[1] << 8));
-}
 
 static uint32_t read_u32(const uint8_t *p)
 {
@@ -46,7 +32,7 @@ static bool is_power_of_two(uint32_t v)
     return v != 0 && (v & (v - 1)) == 0;
 }
 
-static void copy_bytes(void *dst, const void *src, uint32_t n)
+void fat16_copy_bytes(void *dst, const void *src, uint32_t n)
 {
     uint8_t *to = dst;
     const uint8_t *from = src;
@@ -56,7 +42,7 @@ static void copy_bytes(void *dst, const void *src, uint32_t n)
     }
 }
 
-static bool on_disk(const struct fat16_volume_t *vol, uint64_t lba, uint64_t count)
+bool fat16_on_disk(const struct fat16_volume_t *vol, uint64_t lba, uint64_t count)
 {
     return lba + count <= vol->disk.sector_count;
 }
@@ -64,11 +50,11 @@ static bool on_disk(const struct fat16_volume_t *vol, uint64_t lba, uint64_t cou
 // Read count whole sectors straight into buf.
 static bool read_sectors(struct fat16_volume_t *vol, uint32_t lba, uint32_t count, void *buf)
 {
-    return on_disk(vol, lba, count) && vol->disk.read(lba, count, buf);
+    return fat16_on_disk(vol, lba, count) && vol->disk.read(lba, count, buf);
 }
 
-// Make cache hold sector lba.
-static bool load_sector(struct fat16_volume_t *vol, struct fat16_sector_cache_t *cache, uint32_t lba)
+bool fat16_load_sector(struct fat16_volume_t *vol, struct fat16_sector_cache_t *cache,
+                       uint32_t lba)
 {
     if (cache->valid && cache->lba == lba) {
         return true;
@@ -95,12 +81,12 @@ static bool find_partition(struct fat16_volume_t *vol, uint32_t *lba, uint32_t *
 {
     const uint8_t *mbr = vol->data_cache.data;
 
-    if (!load_sector(vol, &vol->data_cache, MBR_LBA) || !has_boot_signature(mbr)) {
+    if (!fat16_load_sector(vol, &vol->data_cache, MBR_LBA) || !has_boot_signature(mbr)) {
         return false;
     }
     *lba = read_u32(mbr + MBR_PART0_LBA_OFFSET);
     *sectors = read_u32(mbr + MBR_PART0_SIZE_OFFSET);
-    return *lba != 0 && *sectors != 0 && on_disk(vol, *lba, *sectors);
+    return *lba != 0 && *sectors != 0 && fat16_on_disk(vol, *lba, *sectors);
 }
 
 // Lay out the volume described by bpb inside the partition.
@@ -126,12 +112,15 @@ static bool set_geometry(struct fat16_volume_t *vol, const struct fat16_bpb_t *b
 
     // All below end_lba, which find_partition checked is on the disk.
     vol->fat_lba = (uint32_t)fat_lba;
+    vol->fat_count = bpb->fat_count;
+    vol->sectors_per_fat = bpb->sectors_per_fat;
     vol->root_lba = (uint32_t)root_lba;
     vol->data_lba = (uint32_t)data_lba;
     vol->root_count = bpb->root_entry_count;
     vol->sectors_per_cluster = bpb->sectors_per_cluster;
     vol->cluster_size = (uint32_t)bpb->sectors_per_cluster * SECTOR_SIZE;
     vol->cluster_count = (uint32_t)cluster_count;
+    vol->next_free = FIRST_DATA_CLUSTER;
     return true;
 }
 
@@ -146,11 +135,11 @@ bool fat16_mount(struct fat16_volume_t *vol, const struct fat16_disk_t *disk)
     vol->data_cache.valid = false;
 
     if (!find_partition(vol, &part_lba, &part_sectors) ||
-        !load_sector(vol, &vol->data_cache, part_lba) ||
+        !fat16_load_sector(vol, &vol->data_cache, part_lba) ||
         !has_boot_signature(vol->data_cache.data)) {
         return false;
     }
-    copy_bytes(&bpb, vol->data_cache.data, sizeof(bpb));
+    fat16_copy_bytes(&bpb, vol->data_cache.data, sizeof(bpb));
     return bpb_is_sane(&bpb) && set_geometry(vol, &bpb, part_lba, part_sectors);
 }
 
@@ -179,14 +168,12 @@ static int take_component(const char *path, uint8_t *out, int max)
     return i;
 }
 
-// Convert "ls" / "kernel.bin" into the space-padded 8.3 on-disk form.
-static bool to_short_name(const char *path, uint8_t name[NAME_LEN], uint8_t ext[EXT_LEN])
+bool fat16_short_name(const char *path, uint8_t name[SHORT_NAME_LEN])
 {
-    for (int i = 0; i < NAME_LEN; i++) {
+    uint8_t *ext = name + NAME_LEN;
+
+    for (int i = 0; i < SHORT_NAME_LEN; i++) {
         name[i] = ' ';
-    }
-    for (int i = 0; i < EXT_LEN; i++) {
-        ext[i] = ' ';
     }
 
     int name_len = take_component(path, name, NAME_LEN);
@@ -202,10 +189,15 @@ static bool to_short_name(const char *path, uint8_t name[NAME_LEN], uint8_t ext[
     return ext_len > 0 && ext_part[ext_len] == '\0';
 }
 
-static bool bytes_equal(const uint8_t *a, const uint8_t *b, int n)
+bool fat16_has_name(const struct fat16_dir_entry_t *entry, const uint8_t name[SHORT_NAME_LEN])
 {
-    for (int i = 0; i < n; i++) {
-        if (a[i] != b[i]) {
+    for (int i = 0; i < NAME_LEN; i++) {
+        if (entry->name[i] != name[i]) {
+            return false;
+        }
+    }
+    for (int i = 0; i < EXT_LEN; i++) {
+        if (entry->ext[i] != name[NAME_LEN + i]) {
             return false;
         }
     }
@@ -227,11 +219,11 @@ bool fat16_is_file(const struct fat16_dir_entry_t *entry)
 bool fat16_entry(struct fat16_volume_t *vol, uint32_t index, struct fat16_dir_entry_t *out)
 {
     if (index >= vol->root_count ||
-        !load_sector(vol, &vol->data_cache, vol->root_lba + index / ENTRIES_PER_SECTOR)) {
+        !fat16_load_sector(vol, &vol->data_cache, vol->root_lba + index / ENTRIES_PER_SECTOR)) {
         return false;
     }
-    copy_bytes(out, vol->data_cache.data + (index % ENTRIES_PER_SECTOR) * DIR_ENTRY_SIZE,
-               DIR_ENTRY_SIZE);
+    fat16_copy_bytes(out, vol->data_cache.data + (index % ENTRIES_PER_SECTOR) * DIR_ENTRY_SIZE,
+                     DIR_ENTRY_SIZE);
     return true;
 }
 
@@ -257,12 +249,10 @@ static int32_t scan_root(struct fat16_volume_t *vol, uint32_t start,
     return FAT16_NOT_FOUND;
 }
 
-// wanted is the 8.3 name: NAME_LEN + EXT_LEN bytes.
+// wanted is the on-disk 8.3 name: SHORT_NAME_LEN bytes.
 static bool is_file_named(const struct fat16_dir_entry_t *entry, const void *wanted)
 {
-    const uint8_t *name = wanted;
-    return fat16_is_file(entry) && bytes_equal(entry->name, name, NAME_LEN) &&
-           bytes_equal(entry->ext, name + NAME_LEN, EXT_LEN);
+    return fat16_is_file(entry) && fat16_has_name(entry, wanted);
 }
 
 static bool is_listable_entry(const struct fat16_dir_entry_t *entry, const void *unused)
@@ -273,9 +263,9 @@ static bool is_listable_entry(const struct fat16_dir_entry_t *entry, const void 
 
 int32_t fat16_find(struct fat16_volume_t *vol, const char *path)
 {
-    uint8_t name[NAME_LEN + EXT_LEN];
+    uint8_t name[SHORT_NAME_LEN];
 
-    if (path == NULL || !to_short_name(path, name, name + NAME_LEN)) {
+    if (path == NULL || !fat16_short_name(path, name)) {
         return FAT16_NOT_FOUND;
     }
     return scan_root(vol, 0, is_file_named, name);
@@ -286,43 +276,48 @@ int32_t fat16_next_entry(struct fat16_volume_t *vol, uint32_t start)
     return scan_root(vol, start, is_listable_entry, NULL);
 }
 
-static bool is_data_cluster(const struct fat16_volume_t *vol, uint32_t cluster)
+bool fat16_is_data_cluster(const struct fat16_volume_t *vol, uint32_t cluster)
 {
     return cluster >= FIRST_DATA_CLUSTER && cluster < vol->cluster_count + FIRST_DATA_CLUSTER;
 }
 
+uint32_t fat16_cluster_lba(const struct fat16_volume_t *vol, uint32_t cluster)
+{
+    return vol->data_lba + (cluster - FIRST_DATA_CLUSTER) * vol->sectors_per_cluster;
+}
+
 // The FAT entry for a data cluster: the next cluster in its chain. Mount
 // checked that the FAT has an entry for every data cluster.
-static bool next_cluster(struct fat16_volume_t *vol, uint32_t cluster, uint32_t *next)
+bool fat16_next_cluster(struct fat16_volume_t *vol, uint32_t cluster, uint32_t *next)
 {
     uint32_t offset = cluster * FAT_ENTRY_SIZE;
 
-    if (!load_sector(vol, &vol->fat_cache, vol->fat_lba + offset / SECTOR_SIZE)) {
+    if (!fat16_load_sector(vol, &vol->fat_cache, vol->fat_lba + offset / SECTOR_SIZE)) {
         return false;
     }
-    *next = read_u16(vol->fat_cache.data + offset % SECTOR_SIZE);
+    *next = fat16_get_u16(vol->fat_cache.data + offset % SECTOR_SIZE);
     return true;
 }
 
 // Step *cluster along its chain links times. Every cluster reached must be
 // a data cluster, so a broken chain (free, reserved or out-of-range link)
 // fails instead of sending reads outside the data area.
-static bool follow_chain(struct fat16_volume_t *vol, uint32_t *cluster, uint32_t links)
+bool fat16_follow_chain(struct fat16_volume_t *vol, uint32_t *cluster, uint32_t links)
 {
     for (uint32_t i = 0; i < links; i++) {
-        if (!next_cluster(vol, *cluster, cluster)) {
+        if (!fat16_next_cluster(vol, *cluster, cluster)) {
             return false;
         }
     }
-    return is_data_cluster(vol, *cluster);
+    return fat16_is_data_cluster(vol, *cluster);
 }
 
 // A file's last cluster must end its chain: a longer chain, or a loop,
 // means the FAT and the directory entry disagree.
-static bool ends_chain(struct fat16_volume_t *vol, uint32_t cluster)
+bool fat16_ends_chain(struct fat16_volume_t *vol, uint32_t cluster)
 {
     uint32_t next;
-    return next_cluster(vol, cluster, &next) && next >= FAT16_END_OF_CHAIN;
+    return fat16_next_cluster(vol, cluster, &next) && next >= FAT16_END_OF_CHAIN;
 }
 
 // Copy len bytes starting pos bytes into a data cluster. Whole sectors go
@@ -330,8 +325,7 @@ static bool ends_chain(struct fat16_volume_t *vol, uint32_t cluster)
 static bool read_from_cluster(struct fat16_volume_t *vol, uint32_t cluster, uint32_t pos,
                               uint8_t *out, uint32_t len)
 {
-    uint32_t lba = vol->data_lba + (cluster - FIRST_DATA_CLUSTER) * vol->sectors_per_cluster +
-                   pos / SECTOR_SIZE;
+    uint32_t lba = fat16_cluster_lba(vol, cluster) + pos / SECTOR_SIZE;
     uint32_t skip = pos % SECTOR_SIZE;
 
     while (len > 0) {
@@ -345,11 +339,11 @@ static bool read_from_cluster(struct fat16_volume_t *vol, uint32_t cluster, uint
             lba += count;
             chunk = count * SECTOR_SIZE;
         } else {
-            if (!load_sector(vol, &vol->data_cache, lba)) {
+            if (!fat16_load_sector(vol, &vol->data_cache, lba)) {
                 return false;
             }
             chunk = SECTOR_SIZE - skip < len ? SECTOR_SIZE - skip : len;
-            copy_bytes(out, vol->data_cache.data + skip, chunk);
+            fat16_copy_bytes(out, vol->data_cache.data + skip, chunk);
             lba++;
             skip = 0;
         }
@@ -382,7 +376,7 @@ int64_t fat16_read(struct fat16_volume_t *vol, const struct fat16_dir_entry_t *e
     uint32_t remaining = entry->file_size - offset;
     uint32_t total = size < remaining ? size : remaining;
     uint32_t cluster = entry->cluster_index;
-    if (!follow_chain(vol, &cluster, offset / cs)) {
+    if (!fat16_follow_chain(vol, &cluster, offset / cs)) {
         return -1;
     }
 
@@ -399,11 +393,11 @@ int64_t fat16_read(struct fat16_volume_t *vol, const struct fat16_dir_entry_t *e
         }
         done += chunk;
         in_cluster = 0;
-        if (done < total && !follow_chain(vol, &cluster, 1)) {
+        if (done < total && !fat16_follow_chain(vol, &cluster, 1)) {
             return -1;
         }
     }
-    if (total == remaining && !ends_chain(vol, cluster)) {
+    if (total == remaining && !fat16_ends_chain(vol, cluster)) {
         return -1;
     }
     return done;

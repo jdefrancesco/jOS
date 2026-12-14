@@ -4,7 +4,7 @@
 #   make run        boot it in QEMU
 #   make bochs      boot it in Bochs (see bochsrc)
 #   make test       host unit tests + QEMU end-to-end tests
-#   make coverage   line coverage of the host-tested code (fat16.c, exec_args.c, ata.c)
+#   make coverage   line coverage of the host-tested code (fat16*.c, exec_args.c, ata.c)
 #   make clean
 
 AS      := nasm
@@ -42,7 +42,7 @@ all: $(IMAGE)
 # kernel.asm must come first: the loader jumps to the start of the image.
 KERNEL_ASM := kernel.asm trap_asm.asm klib_asm.asm
 KERNEL_C   := main.c trap.c print.c debug.c memory.c process.c syscall.c \
-              klib.c keyboard.c ata.c fat16.c file.c exec_args.c
+              klib.c keyboard.c ata.c fat16.c fat16_write.c file.c exec_args.c
 KERNEL_OBJS := $(KERNEL_ASM:%.asm=$(BUILD)/kernel/%.o) $(KERNEL_C:%.c=$(BUILD)/kernel/%.o)
 KERNEL_BIN := $(BUILD)/kernel/kernel.bin
 
@@ -144,8 +144,13 @@ bochs: $(IMAGE)
 
 # ---- tests ---------------------------------------------------------------
 FIXTURE := $(BUILD)/test/fixture.img
-# Host unit tests: tests/test_NAME.c exercises NAME.c.
-UNIT_TESTS := fat16 exec_args ata
+# Host unit tests: tests/test_NAME.c exercises NAME.c (plus any .c files
+# listed as extra prerequisites below).
+UNIT_TESTS := fat16 fat16_write exec_args ata
+# Partitions test_fat16_write saves for an outside check with fsck. The test
+# writes the same names every run, so nothing old is left to check.
+FSCK_DIR := $(BUILD)/test/fsck
+FSCK := $(shell command -v fsck_msdos || command -v fsck.fat)
 COV := $(BUILD)/coverage
 COV_CFLAGS := -std=c99 -g -fprofile-instr-generate -fcoverage-mapping
 
@@ -155,19 +160,34 @@ $(FIXTURE): tests/make_fixture.py tools/mkimg.py
 
 $(BUILD)/test/test_%: tests/test_%.c %.c %.h
 	@mkdir -p $(@D)
-	$(HOSTCC) $(HOST_CFLAGS) tests/test_$*.c $*.c -o $@
+	$(HOSTCC) $(HOST_CFLAGS) $(filter %.c,$^) -o $@
 
 $(COV)/test_%: tests/test_%.c %.c %.h
 	@mkdir -p $(@D)
-	$(HOSTCC) $(COV_CFLAGS) tests/test_$*.c $*.c -o $@
+	$(HOSTCC) $(COV_CFLAGS) $(filter %.c,$^) -o $@
 
 # The ATA test fakes the port I/O and printk that ata.c calls.
 $(BUILD)/test/test_ata $(COV)/test_ata: io.h print.h
+# The write side mounts and reads through fat16.c; tests/fat_image.c reads
+# the image independently to check it.
+$(BUILD)/test/test_fat16_write $(COV)/test_fat16_write: fat16.c fat16.h fat16_internal.h \
+    tests/fat_image.c tests/fat_image.h
+$(BUILD)/test/test_fat16 $(COV)/test_fat16: fat16_internal.h
 
 test: test-unit test-e2e
 
 test-unit: $(UNIT_TESTS:%=$(BUILD)/test/test_%) $(FIXTURE)
 	$(BUILD)/test/test_fat16 $(FIXTURE)
+	@mkdir -p $(FSCK_DIR)
+	$(BUILD)/test/test_fat16_write $(FIXTURE) $(FSCK_DIR)
+	@if [ -z "$(FSCK)" ]; then \
+	    echo "fsck: neither fsck_msdos nor fsck.fat found; skipping the outside check"; \
+	else \
+	    for img in $(FSCK_DIR)/*.img; do \
+	        $(FSCK) -n $$img > $$img.log 2>&1 || { cat $$img.log; echo "fsck failed: $$img"; exit 1; }; \
+	    done; \
+	    echo "fsck: $$(ls $(FSCK_DIR)/*.img | wc -l | tr -d ' ') images written by fat16_write.c are clean"; \
+	fi
 	$(BUILD)/test/test_exec_args
 	$(BUILD)/test/test_ata
 	$(PYTHON) tests/test_mkimg.py
@@ -178,10 +198,12 @@ test-e2e: $(IMAGE)
 coverage: $(UNIT_TESTS:%=$(COV)/test_%) $(FIXTURE)
 	rm -f $(COV)/*.profraw
 	LLVM_PROFILE_FILE=$(COV)/fat16.profraw $(COV)/test_fat16 $(FIXTURE)
+	LLVM_PROFILE_FILE=$(COV)/fat16_write.profraw $(COV)/test_fat16_write $(FIXTURE)
 	LLVM_PROFILE_FILE=$(COV)/exec_args.profraw $(COV)/test_exec_args
 	LLVM_PROFILE_FILE=$(COV)/ata.profraw $(COV)/test_ata
 	xcrun llvm-profdata merge -o $(COV)/unit.profdata $(COV)/*.profraw
-	xcrun llvm-cov report $(COV)/test_fat16 -object $(COV)/test_exec_args -object $(COV)/test_ata \
+	xcrun llvm-cov report $(COV)/test_fat16 -object $(COV)/test_fat16_write \
+	    -object $(COV)/test_exec_args -object $(COV)/test_ata \
 	    -instr-profile=$(COV)/unit.profdata $(UNIT_TESTS:%=%.c)
 
 clean:
