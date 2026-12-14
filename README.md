@@ -36,13 +36,13 @@ process-lifecycle check used by the end-to-end tests.
 
 1. `boot/boot.asm` (MBR) loads the stage 2 loader from LBA 1-62.
 2. `boot/loader/loader.asm` checks the CPU, saves the E820 memory map in the
-   boot info block at `0x20000`, copies the whole disk to RAM at 16 MiB
-   through unreal mode, and switches to long mode.
-3. The loader's C stage (`boot/loader/main.c`) finds `KERNEL.BIN` on the
-   FAT16 partition in that ramdisk and copies it to `0x200000`.
-4. The kernel sets up interrupts, paging, system calls, mounts the ramdisk
-   (`file.c` on top of `fat16.c`), becomes the idle process (pid 0), and
-   loads `INIT` from the disk as pid 1.
+   boot info block at `0x20000`, enables A20, and switches to long mode.
+3. The loader's C stage (`boot/loader/main.c`) reads `KERNEL.BIN` from the
+   FAT16 partition with the ATA PIO driver (`ata.c`) and copies it to
+   `0x200000`.
+4. The kernel sets up interrupts, paging, system calls, mounts the FAT16
+   partition on the ATA disk (`file.c` on top of `fat16.c` and `ata.c`),
+   becomes the idle process (pid 0), and loads `INIT` from the disk as pid 1.
 5. `init` forks and execs `sh`, restarting it whenever it exits.
 
 `tools/mkimg.py` builds the disk image directly (MBR, loader, and a FAT16
@@ -55,13 +55,14 @@ partition holding the kernel, every program in `user/` and the files in
 |------|------|
 | `boot/` | MBR, stage 2 loader and its C stage |
 | `*.c`, `*.asm` (top level) | the kernel |
-| `fat16.c` | read-only FAT16 parser shared by loader, kernel and tests |
+| `ata.c` | polled ATA PIO driver (primary master, LBA28), shared by loader and kernel |
+| `fat16.c` | read-only FAT16 parser over a sector-read callback, shared by loader, kernel and tests |
 | `exec_args.c` | lays out `argc`/`argv` on a new program's stack |
 | `lib/` | user-space C library and system call stubs |
 | `user/<name>/main.c` | user programs; each lands on the disk as `NAME` |
 | `rootfs/` | plain files copied to the root of the disk (e.g. `MOTD.TXT`) |
 | `tools/mkimg.py` | disk image builder |
-| `tests/` | `test_fat16.c`, `test_exec_args.c` (host), `test_mkimg.py`, `test_e2e.py` (QEMU) |
+| `tests/` | `test_fat16.c`, `test_exec_args.c`, `test_ata.c` (host; the last against a simulated drive), `test_mkimg.py`, `test_e2e.py` (QEMU) |
 
 To add a program, create `user/<name>/main.c` and append `<name>` to
 `USER_PROGS` in the Makefile (names must fit FAT 8.3, e.g. `totalmem`).
@@ -87,5 +88,4 @@ the arguments. Pointers must lie inside the caller's user page.
 
 ## TODO
 
-Nearly everything... Next up: a real disk driver (ATA PIO) instead of the
-ramdisk, writable files, and 4 KiB pages.
+Nearly everything... Next up: writable files and 4 KiB pages.
