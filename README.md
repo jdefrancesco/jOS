@@ -8,6 +8,75 @@ Don't end up like me kids...
 
 ![ss-jOS](screenshots/ss-jOS.png)
 
+## Building and running
+
+You need `nasm`, an `x86_64-elf` cross toolchain (gcc, ld, objcopy, ar),
+`python3`, and `qemu-system-x86_64` and/or `bochs`. On macOS:
+`brew install nasm x86_64-elf-gcc qemu bochs`.
+
+```sh
+make            # build build/jos.img
+make run        # boot it in QEMU (console also mirrored to this terminal)
+make bochs      # boot it in Bochs
+make test       # host unit tests + QEMU end-to-end tests
+make coverage   # coverage of the host-tested FAT16 code
+```
+
+The boot page tables use 1 GiB pages, so QEMU needs `-cpu qemu64,+pdpe1gb`
+(the Makefile passes it). Without it the loader says so and stops.
+
+At the `[jsh ]$` prompt, type the name of any program on the disk (`ls`,
+`totalmem`, ...), `help`, or `exit` (init starts a fresh shell). `proctest`
+is a small process-lifecycle check used by the end-to-end tests.
+
+## How it boots
+
+1. `boot/boot.asm` (MBR) loads the stage 2 loader from LBA 1-62.
+2. `boot/loader/loader.asm` checks the CPU, saves the E820 memory map in the
+   boot info block at `0x20000`, copies the whole disk to RAM at 16 MiB
+   through unreal mode, and switches to long mode.
+3. The loader's C stage (`boot/loader/main.c`) finds `KERNEL.BIN` on the
+   FAT16 partition in that ramdisk and copies it to `0x200000`.
+4. The kernel sets up interrupts, paging, system calls, mounts the ramdisk
+   (`file.c` on top of `fat16.c`), becomes the idle process (pid 0), and
+   loads `INIT` from the disk as pid 1.
+5. `init` forks and execs `sh`, restarting it whenever it exits.
+
+`tools/mkimg.py` builds the disk image directly (MBR, loader, and a FAT16
+partition holding the kernel and every program in `user/`), so there is no
+need to mount anything or use FreeDOS.
+
+## Layout
+
+| Path | What |
+|------|------|
+| `boot/` | MBR, stage 2 loader and its C stage |
+| `*.c`, `*.asm` (top level) | the kernel |
+| `fat16.c` | read-only FAT16 parser shared by loader, kernel and tests |
+| `lib/` | user-space C library and system call stubs |
+| `user/<name>/main.c` | user programs; each lands on the disk as `NAME` |
+| `tools/mkimg.py` | disk image builder |
+| `tests/` | `test_fat16.c` (host), `test_mkimg.py`, `test_e2e.py` (QEMU) |
+
+To add a program, create `user/<name>/main.c` and append `<name>` to
+`USER_PROGS` in the Makefile (names must fit FAT 8.3, e.g. `totalmem`).
+
+## System calls
+
+`int 0x80` with `rax` = number, `rdi` = argument count, `rsi` = pointer to
+the arguments. Pointers must lie inside the caller's user page.
+
+| # | Call | # | Call |
+| --- | ---- | --- | ---- |
+| 0 | write(buf, len) | 7 | read(fd, buf, len) |
+| 1 | sleep(ticks) | 8 | fsize(fd) |
+| 2 | exit() | 9 | close(fd) |
+| 3 | wait(pid) | 10 | fork() |
+| 4 | keyboard_read() | 11 | exec(path) |
+| 5 | total_memory() | 12 | readdir(cursor, dirent) |
+| 6 | open(path) | | |
+
 ## TODO
 
-Nearly everything...
+Nearly everything... Next up: passing arguments to programs, a real disk
+driver (ATA PIO) instead of the ramdisk, and 4 KiB pages.
