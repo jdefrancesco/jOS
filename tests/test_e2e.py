@@ -17,12 +17,14 @@ BOOT_TIMEOUT_S = 20.0
 REPEATED_RUNS = 25  # well past NUM_PROC, so leaked processes would show up
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 # Every file on the disk, in the order the Makefile adds them.
-DISK_FILES = ["KERNEL.BIN", "INIT", "SH", "LS", "TOTALMEM", "PROCTEST", "ECHO", "CAT", "MOTD.TXT"]
+DISK_FILES = ["KERNEL.BIN", "INIT", "SH", "LS", "TOTALMEM", "PROCTEST", "ECHO", "CAT", "PS", "MOTD.TXT"]
 PROCTEST_OUTPUT = [
     "exec too many args: -1",
     "exec args too long: -1",
     "exec bad argv: -1",
     "exec bad arg: -1",
+    "exit status: ok",
+    "wait bad status: ok",
     "wait init: -1",
     "fork: ok",
 ]
@@ -93,6 +95,11 @@ class ShellTest(unittest.TestCase):
     def test_exec_rejects_bad_argument_lists(self) -> None:
         self.assertEqual(self.vm.run_command("proctest")[:4], PROCTEST_OUTPUT[:4])
 
+    def test_wait_returns_the_childs_exit_status(self) -> None:
+        output = self.vm.run_command("proctest")
+        self.assertIn("exit status: ok", output)  # child exits with getpid()
+        self.assertIn("wait bad status: ok", output)
+
     def test_orphaned_children_are_reaped(self) -> None:
         # Each run leaves a child that exits after its parent; leaked ones
         # would fill the process table and make fork fail.
@@ -120,6 +127,33 @@ class ShellTest(unittest.TestCase):
     def test_a_program_can_take_the_maximum_arguments(self) -> None:
         words = " ".join(str(i) for i in range(MAX_ARGS - 1))  # plus argv[0]
         self.assertEqual(self.vm.run_command(f"echo {words}"), [words])
+
+    def test_a_faulting_program_exits_with_128_plus_the_vector(self) -> None:
+        output = self.vm.run_command("proctest fault")
+        self.assertIn("[Usermode] TrapNo: 14", output)  # page fault
+        self.assertEqual(output[-1], f"fault status: {128 + 14}")
+
+    def test_status_of_the_last_command(self) -> None:
+        self.vm.run_command("echo hi")
+        self.assertEqual(self.vm.run_command("echo $?"), ["0"])
+        self.vm.run_command("cat nofile.txt")
+        self.assertEqual(self.vm.run_command("echo $? $?"), ["1 1"])
+        self.vm.run_command("nosuchcmd")
+        self.assertEqual(self.vm.run_command("echo $?"), ["127"])
+
+    def test_ps_lists_the_running_processes(self) -> None:
+        output = self.vm.run_command("ps")
+        self.assertEqual(output[0].split(), ["PID", "PPID", "S", "NAME"])
+        rows = {row[3]: row for row in (line.split() for line in output[1:])}
+        self.assertEqual(rows["idle"][:2], ["0", "-"])
+        self.assertEqual(rows["init"][:2], ["1", "-"])
+        shell_pid = rows["sh"][0]
+        self.assertEqual(rows["sh"][1], "1")
+        self.assertEqual(rows["ps"][1:3], [shell_pid, "R"])
+        # init and sh are waiting, or ready to run if the timer switched to
+        # ps before the shell got to waitu() after fork.
+        self.assertIn(rows["init"][2], ("S", "R"))
+        self.assertIn(rows["sh"][2], ("S", "R"))
 
     def test_too_many_arguments_are_rejected(self) -> None:
         words = " ".join(str(i) for i in range(MAX_ARGS))

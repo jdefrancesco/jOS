@@ -22,7 +22,19 @@ VGA_BYTES = VGA_COLUMNS * VGA_ROWS * 2
 KEY_DELAY_S = 0.03
 SOCKET_WAIT_S = 10.0
 POLL_S = 0.05
-SPECIAL_KEYS = {" ": "spc", "\n": "ret", ".": "dot", "-": "minus", "/": "slash", "\b": "backspace"}
+# QEMU key names for the characters jOS's US keyboard map understands.
+SPECIAL_KEYS = {
+    " ": "spc", "\n": "ret", "\b": "backspace", ".": "dot", "-": "minus", "/": "slash",
+    "=": "equal", ",": "comma", ";": "semicolon", "'": "apostrophe", "`": "grave_accent",
+    "[": "bracket_left", "]": "bracket_right", "\\": "backslash",
+}
+# Symbols typed with shift, by the key that produces them.
+SHIFTED_KEYS = {
+    "!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8",
+    "(": "9", ")": "0", "_": "minus", "+": "equal", "{": "bracket_left",
+    "}": "bracket_right", ":": "semicolon", '"': "apostrophe", "~": "grave_accent",
+    "|": "backslash", "<": "comma", ">": "dot", "?": "slash",
+}
 
 
 class QmpError(RuntimeError):
@@ -65,9 +77,13 @@ class Qmp:
 def key_name(ch: str) -> str:
     if ch in SPECIAL_KEYS:
         return SPECIAL_KEYS[ch]
-    if ch.isupper():
+    if ch in SHIFTED_KEYS:
+        return "shift-" + SHIFTED_KEYS[ch]
+    if ch.isascii() and ch.isupper():
         return "shift-" + ch.lower()
-    return ch
+    if ch.isascii() and ch.isalnum():
+        return ch
+    raise ValueError(f"no key for {ch!r}")
 
 
 class QemuVM:
