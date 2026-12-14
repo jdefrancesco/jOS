@@ -3,7 +3,6 @@
 #include <stdbool.h>
 
 #include "syscall.h"
-#include "print.h"
 #include "process.h"
 #include "keyboard.h"
 #include "memory.h"
@@ -17,7 +16,6 @@
 // handlers truncate them to the declared type first.
 
 #define PATH_MAX_LEN 64
-#define USER_TEXT_COLOR 0xe
 
 struct syscall_entry_t {
     SYSTEMCALL handler;
@@ -47,16 +45,16 @@ static bool copy_user_string(char *dst, uint64_t src, size_t max)
     return false;
 }
 
+// write(fd, buffer, size)
 static int64_t
 sys_write(int64_t *argptr)
 {
-    int64_t size = argptr[1];
+    uint32_t size = (uint32_t)argptr[2];
 
-    if (size < 0 || !is_user_range((uint64_t)argptr[0], (uint64_t)size)) {
+    if (!is_user_range((uint64_t)argptr[1], size)) {
         return -1;
     }
-    write_screen((char *)argptr[0], (size_t)size, USER_TEXT_COLOR);
-    return size;
+    return file_write(current_process(), (int)argptr[0], (const void *)argptr[1], size);
 }
 
 static int64_t
@@ -123,6 +121,26 @@ static int64_t sys_open(int64_t *argptr)
         return -1;
     }
     return file_open(current_process(), path);
+}
+
+static int64_t sys_create(int64_t *argptr)
+{
+    char path[PATH_MAX_LEN];
+
+    if (!copy_user_string(path, (uint64_t)argptr[0], sizeof(path))) {
+        return -1;
+    }
+    return file_create(current_process(), path);
+}
+
+static int64_t sys_remove(int64_t *argptr)
+{
+    char path[PATH_MAX_LEN];
+
+    if (!copy_user_string(path, (uint64_t)argptr[0], sizeof(path))) {
+        return -1;
+    }
+    return file_remove(path);
 }
 
 static int64_t sys_read(int64_t *argptr)
@@ -226,7 +244,7 @@ static void register_call(enum syscall_nr_t nr, SYSTEMCALL handler, int64_t arg_
 
 void init_system_call(void)
 {
-    register_call(SYS_WRITE, sys_write, 2);
+    register_call(SYS_WRITE, sys_write, 3);
     register_call(SYS_SLEEP, sys_sleep, 1);
     register_call(SYS_EXIT, sys_exit, 1);
     register_call(SYS_WAIT, sys_wait, 2);
@@ -241,6 +259,8 @@ void init_system_call(void)
     register_call(SYS_READDIR, sys_readdir, 2);
     register_call(SYS_GETPID, sys_getpid, 0);
     register_call(SYS_PROCINFO, sys_procinfo, 2);
+    register_call(SYS_CREATE, sys_create, 1);
+    register_call(SYS_REMOVE, sys_remove, 1);
 }
 
 void system_call(struct trap_frame_t *tf)

@@ -2,7 +2,7 @@
 
 These pages explain how jOS works today: a 64-bit x86 kernel that boots
 from an ATA disk, runs up to nine user processes, and reads programs and
-files from a read-only FAT16 partition. They assume you know C and the
+reads and writes files on a FAT16 partition. They assume you know C and the
 basics of x86 (registers, interrupts, paging) but not this code base.
 
 For building, running and the list of system calls at a glance, start with
@@ -58,9 +58,9 @@ kernel at 0xffff800000200000
 
 ## Current limits
 
-- **Read-only files.** The FAT16 layer can create, write and remove files,
-  but no system call uses it yet. Only the root directory is supported, and
-  names must fit FAT 8.3.
+- **Simple files.** Programs can create, write, read and remove files, but
+  only in the root directory, with FAT 8.3 names and no timestamps. An open
+  file cannot be removed, and nothing can be written past the end of a file.
 - **2 MiB pages only.** Every allocation, including each page table, takes a
   whole 2 MiB page, so a process costs 14 MiB. See
   [memory](memory.md#what-a-process-costs).

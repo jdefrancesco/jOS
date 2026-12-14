@@ -14,6 +14,8 @@
 #define INT_TEXT_LEN 12
 // An argument that is replaced by the last command's exit status.
 #define LAST_STATUS_ARG "$?"
+// Starts "> FILE" or ">FILE", which sends a command's output to FILE.
+#define REDIRECT_CHAR '>'
 
 static const char * const kShellPrompt = "[jsh ]$ ";
 
@@ -22,7 +24,9 @@ static void cmd_help(void)
     printf("Built-ins: help, exit. Anything else runs the program of that\n");
     printf("name from the boot disk with the words after it as arguments,\n");
     printf("e.g. 'cat motd.txt'; try 'ls' to see what is there. $? is the\n");
-    printf("exit status of the last command.\n");
+    printf("exit status of the last command. 'echo hi > a.txt' sends the\n");
+    printf("output to a.txt, replacing what it held; '> a.txt' alone empties\n");
+    printf("it. 'rm a.txt' removes it.\n");
 }
 
 // Read one line with echo and backspace editing. Always NUL-terminated.
@@ -115,8 +119,63 @@ static void expand_status(char *argv[], char *status_text)
     }
 }
 
-// Run argv[0] from the disk and return its exit status.
-static int run_program(char *argv[])
+// Take "> FILE" or ">FILE" out of argv, setting *path to FILE, or to NULL
+// if there is none. Returns false, after saying why, if it is malformed.
+static bool take_redirect(char *argv[], char **path)
+{
+    int kept = 0;
+
+    *path = NULL;
+    for (int i = 0; argv[i] != NULL; i++) {
+        char *word = argv[i];
+
+        if (word[0] != REDIRECT_CHAR) {
+            argv[kept++] = word;
+            continue;
+        }
+        if (*path != NULL) {
+            printf("[ERROR] only one > per command\n");
+            return false;
+        }
+        // At the end of argv this is its NULL, which is checked next.
+        *path = word[1] != '\0' ? word + 1 : argv[++i];
+        if (*path == NULL) {
+            printf("[ERROR] > needs a file name\n");
+            return false;
+        }
+    }
+    argv[kept] = NULL;
+    return true;
+}
+
+// "> FILE" with no command: create FILE, or empty it.
+static int empty_file(const char *path)
+{
+    int fd = createu(path);
+
+    if (fd < 0) {
+        printf("[ERROR] %s: cannot create\n", path);
+        return STATUS_ERROR;
+    }
+    closeu(fd);
+    return 0;
+}
+
+// In the child, before exec: make path its standard output. With that
+// descriptor closed, createu() hands it out, as the lowest one free.
+static bool redirect_output(const char *path)
+{
+    closeu(STDOUT_FILENO);
+    if (createu(path) != STDOUT_FILENO) {
+        dprintf(STDERR_FILENO, "[ERROR] %s: cannot create\n", path);
+        return false;
+    }
+    return true;
+}
+
+// Run argv[0] from the disk, with its output in the file at path unless that
+// is NULL, and return its exit status.
+static int run_program(char *argv[], const char *path)
 {
     int fd = openu(argv[0]);
     int status = 0;
@@ -134,8 +193,11 @@ static int run_program(char *argv[])
         return STATUS_ERROR;
     }
     if (pid == 0) {
+        if (path != NULL && !redirect_output(path)) {
+            exitu(STATUS_ERROR);
+        }
         execu(argv[0], argv);
-        printf("[ERROR] %s: cannot execute\n", argv[0]);
+        dprintf(STDERR_FILENO, "[ERROR] %s: cannot execute\n", argv[0]);
         exitu(STATUS_CANNOT_EXECUTE);
     }
     if (waitu(pid, &status) != pid) {
@@ -143,6 +205,20 @@ static int run_program(char *argv[])
         return STATUS_ERROR;
     }
     return status;
+}
+
+// Run one command that is not a built-in and return its exit status.
+static int run_command(char *argv[])
+{
+    char *path;
+
+    if (!take_redirect(argv, &path)) {
+        return STATUS_ERROR;
+    }
+    if (argv[0] == NULL) {
+        return empty_file(path);
+    }
+    return run_program(argv, path);
 }
 
 int main(void)
@@ -177,7 +253,8 @@ int main(void)
             status = 0;
             continue;
         }
-        status = run_program(argv);
+        // Built-ins ignore the rest of the line, a redirect included.
+        status = run_command(argv);
     }
 
     // Like other shells, exit with the status of the last command.

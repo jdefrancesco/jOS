@@ -5,8 +5,8 @@
 | Command | Runs | Time |
 | ------- | ---- | ---- |
 | `make test-unit` | The host unit tests and the image builder tests | ~1 s |
-| `make test-e2e` | Builds the image, boots it in QEMU and drives the shell | ~50 s |
-| `make test` | Both | ~50 s |
+| `make test-e2e` | Builds the image, boots it in QEMU and drives the shell | ~80 s |
+| `make test` | Both | ~80 s |
 | `make coverage` | The unit tests again with clang coverage, and a per-file report | a few s |
 
 `make coverage` uses `xcrun llvm-cov`, so it runs on macOS only. The other
@@ -14,8 +14,9 @@ targets need only a host C compiler, Python 3 and QEMU.
 
 > **Close `make run` first.** A QEMU started by `make run` holds a write
 > lock on `build/jos.img`, and the end-to-end tests then fail at once
-> because QEMU cannot open the image. The tests themselves boot with
-> `snapshot=on` and never modify the image.
+> because QEMU cannot open the image. The tests themselves never modify
+> the image: most boot it with `snapshot=on`, and the ones that need writes
+> to last boot a copy.
 
 ## The layers
 
@@ -26,7 +27,7 @@ targets need only a host C compiler, Python 3 and QEMU.
 | [tests/test_ata.c](../tests/test_ata.c) | C on the host | `ata.c` against a simulated drive: IDENTIFY, reads and writes, batching, cache flushes, bounds, errors, hangs and resets |
 | [tests/test_exec_args.c](../tests/test_exec_args.c) | C on the host | `exec_args.c`: argument limits and the stack layout `main` sees |
 | [tests/test_mkimg.py](../tests/test_mkimg.py) | Python `unittest` | `tools/mkimg.py`: 8.3 names, CHS encoding, image layout and FAT16 sizing, rejected inputs |
-| [tests/test_e2e.py](../tests/test_e2e.py) | Python + QEMU | The whole system through the shell: boot, every program, process life cycle, exit statuses, low-memory and CPU-feature failures |
+| [tests/test_e2e.py](../tests/test_e2e.py) | Python + QEMU, then `fsck` | The whole system through the shell: boot, every program, process life cycle, exit statuses, `>` and `rm`, the file calls (through `filetest`), files surviving a reboot, low-memory and CPU-feature failures |
 
 The C tests are built with `-fsanitize=address,undefined`, so a buffer
 overrun or undefined behaviour fails the run even when the checks pass.
@@ -96,7 +97,13 @@ controls it over QMP, QEMU's JSON control socket:
 
 `ShellTest` boots one VM for the whole class and runs commands in it.
 `BootEnvironmentTest` boots a fresh VM per test with a different RAM size
-or CPU model. The environment variables `JOS_IMAGE` and `QEMU_CPU` override
+or CPU model. `WritableDiskTest` copies the image and boots the copy with
+`snapshot=False`, so what the guest writes stays on it. One test writes
+files, quits QEMU and boots the copy again to read them back. Another runs
+`filetest` and the shell's `>` and `rm`, then checks the copy from the
+host: the FAT copies must match, and `fsck_msdos -n` (or `fsck.fat -n`)
+must find the partition clean. Without either fsck, that test is reported
+as skipped after the FAT copy check. The environment variables `JOS_IMAGE` and `QEMU_CPU` override
 the image and the CPU model, which is useful for testing a copy of the image.
 
 ## Writing a test
@@ -112,8 +119,11 @@ the image and the CPU model, which is useful for testing a copy of the image.
   `foo` to `UNIT_TESTS`, and add a line running it to the `test-unit` and
   `coverage` targets in the [Makefile](../Makefile). A pattern rule builds
   `tests/test_foo.c` together with `foo.c`.
-- **End-to-end tests** for a new program go in `ShellTest`. Boot conditions
-  (RAM, CPU, disk) go in `BootEnvironmentTest`.
+- **End-to-end tests** for a new program go in `ShellTest`. A test there
+  that makes files must remove them again (`self.addCleanup`), because the
+  VM is shared and the `ls` test checks every file on the disk. Boot
+  conditions (RAM, CPU, disk) go in `BootEnvironmentTest`, and tests that
+  need writes to last go in `WritableDiskTest`.
 
 ## Debugging
 

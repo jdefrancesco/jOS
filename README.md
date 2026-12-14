@@ -32,8 +32,10 @@ At the `[jsh ]$` prompt, type the name of any program on the disk followed
 by its arguments (`ls`, `ps`, `echo hi there`, `cat motd.txt`, ...), `help`,
 or `exit` (init starts a fresh shell). `$?` expands to the exit status of the
 last command: what its `main` returned, 127 if it was not found, or 128 plus
-the CPU exception number if it crashed. `proctest` is a small
-process-lifecycle check used by the end-to-end tests.
+the CPU exception number if it crashed. `echo hi > a.txt` writes a file on
+the disk (`> FILE` replaces what it held) and `rm a.txt` removes it; files
+written this way are still there after a reboot. `proctest` and `filetest`
+are small checks used by the end-to-end tests.
 
 ## How it boots
 
@@ -60,13 +62,15 @@ partition holding the kernel, every program in `user/` and the files in
 | `docs/` | how jOS works: boot, memory, processes, system calls, storage, user space, testing |
 | `*.c`, `*.asm` (top level) | the kernel |
 | `ata.c` | polled ATA PIO driver (primary master, LBA28), shared by loader and kernel |
-| `fat16.c` | read-only FAT16 parser over a sector-read callback, shared by loader, kernel and tests |
+| `fat16.c` | FAT16 mounting and reading over a sector-read callback, shared by loader, kernel and tests |
+| `fat16_write.c` | creating, writing and removing FAT16 files (kernel and tests) |
+| `file.c` | file descriptors: the console and disk files |
 | `exec_args.c` | lays out `argc`/`argv` on a new program's stack |
 | `lib/` | user-space C library and system call stubs |
 | `user/<name>/main.c` | user programs; each lands on the disk as `NAME` |
 | `rootfs/` | plain files copied to the root of the disk (e.g. `MOTD.TXT`) |
 | `tools/mkimg.py` | disk image builder |
-| `tests/` | `test_fat16.c`, `test_exec_args.c`, `test_ata.c` (host; the last against a simulated drive), `test_mkimg.py`, `test_e2e.py` (QEMU) |
+| `tests/` | `test_fat16.c`, `test_fat16_write.c`, `test_exec_args.c`, `test_ata.c` (host; the last against a simulated drive), `test_mkimg.py`, `test_e2e.py` (QEMU) |
 
 To add a program, create `user/<name>/main.c` and append `<name>` to
 `USER_PROGS` in the Makefile (names must fit FAT 8.3, e.g. `totalmem`).
@@ -81,17 +85,18 @@ the arguments. Pointers must lie inside the caller's user page.
 
 | # | Call | # | Call |
 | --- | ---- | --- | ---- |
-| 0 | write(buf, len) | 8 | fsize(fd) |
-| 1 | sleep(ticks) | 9 | close(fd) |
-| 2 | exit(status) | 10 | fork() |
-| 3 | wait(pid, status) | 11 | exec(path, argv) |
-| 4 | keyboard_read() | 12 | readdir(cursor, dirent) |
-| 5 | total_memory() | 13 | getpid() |
-| 6 | open(path) | 14 | procinfo(cursor, info) |
-| 7 | read(fd, buf, len) | | |
+| 0 | write(fd, buf, len) | 9 | close(fd) |
+| 1 | sleep(ticks) | 10 | fork() |
+| 2 | exit(status) | 11 | exec(path, argv) |
+| 3 | wait(pid, status) | 12 | readdir(cursor, dirent) |
+| 4 | keyboard_read() | 13 | getpid() |
+| 5 | total_memory() | 14 | procinfo(cursor, info) |
+| 6 | open(path) | 15 | create(path) |
+| 7 | read(fd, buf, len) | 16 | remove(path) |
+| 8 | fsize(fd) | | |
 
 Arguments, return values and how to add a call: [docs/syscalls.md](docs/syscalls.md).
 
 ## TODO
 
-Nearly everything... Next up: writable files and 4 KiB pages.
+Nearly everything... Next up: 4 KiB pages.

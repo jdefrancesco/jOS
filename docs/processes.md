@@ -48,8 +48,9 @@ freed).
   `idle_loop` (`sti; hlt`). Idle is never put on the ready list; the
   scheduler picks it only when nothing else is ready.
 - **Init (pid 1)** is created with `alloc_new_process()` and gets a user page.
-  The kernel loads the file `INIT` into it, gives it `argv = { "INIT" }` and
-  queues it as ready. The first timer interrupt switches to it.
+  The kernel loads the file `INIT` into it, opens the console on its
+  descriptors 0, 1 and 2, gives it `argv = { "INIT" }` and queues it as
+  ready. The first timer interrupt switches to it.
 
 [user/init/main.c](../user/init/main.c) loops forever: it forks, execs `sh`
 in the child, and waits for it, so the shell is restarted whenever it exits.
@@ -137,8 +138,10 @@ child again.
 1. Reap exited orphans to free their slots (see below).
 2. `alloc_new_process()` claims a slot, a kernel stack and page tables.
 3. `copy_uvm()` copies the parent's whole 2 MiB user page.
-4. `file_dup_all()` shares the open files, so parent and child share read
-   positions, as on UNIX.
+4. `file_dup_all()` shares the open files, so parent and child share
+   positions, as on UNIX. This is how every process gets the console on
+   descriptors 0-2: the kernel gives them to `INIT`, and everything else
+   descends from it.
 5. The child gets the parent's name and a copy of its trap frame with
    `rax = 0`. It is queued as ready, and the parent gets the child's PID.
 

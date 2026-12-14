@@ -96,17 +96,14 @@ static int hex_to_string(char *buffer, size_t pos, uint64_t digits)
 
 }
 
-// Kernels printf function. Will add more format specifiers as we move along.
-int printf(const char *format, ...)
+// Format into a buffer and write it to fd. Will add more format specifiers
+// as we move along.
+static int vdprintf(int fd, const char *format, va_list args)
 {
-
     char buffer[MAX_BUFF_SIZE] = {0};
     size_t buff_size = 0;
     int64_t integer = 0;
     char *string = 0;
-    va_list args;
-
-    va_start(args, format);
 
     for (size_t i = 0; format[i] != '\0'; i++) {
         if (format[i] != '%') {
@@ -140,11 +137,27 @@ int printf(const char *format, ...)
         }
     }
 
-    // 0xf -- print in white
-    // write_screen(buffer, buff_size, &screen_buffer, 0xf);
-    buff_size = writeu(buffer, buff_size);
+    return (int)writeu(fd, buffer, (uint32_t)buff_size);
+}
+
+int printf(const char *format, ...)
+{
+    va_list args;
+    int count;
+
+    va_start(args, format);
+    count = vdprintf(STDOUT_FILENO, format, args);
     va_end(args);
+    return count;
+}
 
-    return buff_size;
+int dprintf(int fd, const char *format, ...)
+{
+    va_list args;
+    int count;
 
+    va_start(args, format);
+    count = vdprintf(fd, format, args);
+    va_end(args);
+    return count;
 }

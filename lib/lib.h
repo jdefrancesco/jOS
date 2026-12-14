@@ -25,12 +25,21 @@ struct procinfo_t {
 #define MAX_ARGS 16       // argv entries, not counting the final NULL
 #define MAX_ARG_BYTES 256 // all argument strings together, NULs included
 
+// Every program starts with the console on these descriptors.
+#define STDIN_FILENO 0  // reads fail: use keyboard_readu() for keys
+#define STDOUT_FILENO 1
+#define STDERR_FILENO 2
+
 // printf supports %d %u %x %s; integer arguments are read as 64-bit, so
-// cast int values to int64_t/uint64_t when passing them.
+// cast int values to int64_t/uint64_t when passing them. printf writes to
+// STDOUT_FILENO; dprintf writes to fd, e.g. errors to STDERR_FILENO.
 int printf(const char *format, ...);
+int dprintf(int fd, const char *format, ...);
 
 // ---  System calls.
-int writeu(const char *buffer, size_t size);
+// Write to fd at its position (a file grows as needed). Returns size, or -1;
+// a write to a file is all or nothing.
+int64_t writeu(int fd, const void *buffer, uint32_t size);
 
 void sleepu(uint64_t ticks);
 // End this program; status goes to the parent's waitu(). Returning status
@@ -51,7 +60,14 @@ unsigned char keyboard_readu(void);
 int get_total_memoryu(void);
 
 // Files live in the root of the FAT16 boot disk; names are 8.3, any case.
+// Every descriptor can read and write. Calls that return a new fd use the
+// lowest free one.
 int openu(const char *path);
+// Create the file at path, or empty it if it exists, and open it. Returns
+// the fd, or -1 (bad name, disk or directory full, or no free fd).
+int createu(const char *path);
+// Remove the file at path. Returns 0, or -1 if it is missing or open.
+int removeu(const char *path);
 // read user space 
 int64_t readu(int fd, void *buffer, uint32_t size);
 // close userspace

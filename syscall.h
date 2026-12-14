@@ -20,6 +20,8 @@ enum syscall_nr_t {
     SYS_READDIR = 12,
     SYS_GETPID = 13,
     SYS_PROCINFO = 14,
+    SYS_CREATE = 15,
+    SYS_REMOVE = 16,
     SYS_COUNT
 };
 

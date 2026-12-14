@@ -64,21 +64,23 @@ caller meant.
 
 | # | C wrapper (`lib.h`) | Returns | Notes |
 | - | ------------------- | ------- | ----- |
-| 0 | `int writeu(const char *buf, size_t size)` | `size`, or -1 | Writes to the screen in yellow and to debug port `0xe9` |
+| 0 | `int64_t writeu(int fd, const void *buf, uint32_t size)` | `size`, or -1 | Writes at the position and moves it on; a file grows as needed, all or nothing. The console (fds 0-2 at start) prints in yellow and copies to debug port `0xe9` |
 | 1 | `void sleepu(uint64_t ticks)` | | Sleeps at least `ticks` timer ticks (10 ms each) |
 | 2 | `void exitu(int status)` | never | Ends the process; `status` goes to the parent's `waitu` |
 | 3 | `int waitu(int pid, int *status)` | `pid`, or -1 | Waits for a child to exit and reaps it. `status` may be NULL. -1 if `pid` is not a child or `status` is a bad pointer |
 | 4 | `unsigned char keyboard_readu(void)` | a character | Blocks until a key is pressed (US layout) |
 | 5 | `int get_total_memoryu(void)` | MiB | Usable RAM from the E820 map |
-| 6 | `int openu(const char *path)` | fd, or -1 | Opens a file in the root directory for reading. `path` is 8.3 in any case |
-| 7 | `int64_t readu(int fd, void *buf, uint32_t size)` | bytes read, 0 at end of file, or -1 | Advances the shared read position |
-| 8 | `int64_t fsizeu(int fd)` | size, or -1 | |
+| 6 | `int openu(const char *path)` | fd, or -1 | Opens a file in the root directory for reading and writing. `path` is 8.3 in any case |
+| 7 | `int64_t readu(int fd, void *buf, uint32_t size)` | bytes read, 0 at end of file, or -1 | Advances the shared position. Fails on the console |
+| 8 | `int64_t fsizeu(int fd)` | size, or -1 | -1 for the console |
 | 9 | `int closeu(int fd)` | 0, or -1 | |
 | 10 | `int forku(void)` | child PID in the parent, 0 in the child, or -1 | |
 | 11 | `int execu(const char *path, char *const argv[])` | never on success; -1 | `argv` is NULL-terminated, up to 16 entries and 256 bytes of strings. `argv` itself may be NULL |
 | 12 | `int readdiru(int cursor, struct dirent_t *entry)` | next cursor, 0 at the end, or -1 on a disk error | Start at cursor 0; lists files and directories in the root |
 | 13 | `int getpidu(void)` | PID | |
 | 14 | `int procinfou(int cursor, struct procinfo_t *info)` | next cursor, or 0 at the end | Pages through the process table like `readdiru` |
+| 15 | `int createu(const char *path)` | fd, or -1 | Creates the file, or empties it if it exists, and opens it. -1 for a bad name, a full disk or root directory, or no free fd |
+| 16 | `int removeu(const char *path)` | 0, or -1 | Removes the file. -1 if it is missing or any process has it open |
 
 [Processes](processes.md#the-process-life-cycle) has the details of `fork`,
 `exec`, `exit` and `wait`, and [storage](storage.md#file-descriptors) has the

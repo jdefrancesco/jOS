@@ -1,9 +1,17 @@
-// file.c - kernel file layer: descriptors on top of FAT16 on the ATA disk.
+// file.c - kernel file layer: descriptors for files on the FAT16 disk (over
+// ATA) and for the console.
+//
+// A disk file's description holds its root directory slot, not a copy of its
+// entry. Reads, writes and size requests look the entry up again each time,
+// so a file written or emptied through one description is seen as it now is
+// through all the others. FAT cannot keep a removed file's clusters for the
+// processes still reading it, so an open file cannot be removed.
 #include <stddef.h>
 #include <stdbool.h>
 
 #include "file.h"
 #include "fat16.h"
+#include "fat16_write.h"
 #include "ata.h"
 #include "process.h"
 #include "memory.h"
@@ -12,20 +20,32 @@
 #include "debug.h"
 
 #define MAX_OPEN_FILES 64
+// Yellow, so program output stands out from the kernel's messages.
+#define CONSOLE_COLOR 0xe
+
+enum file_kind_t {
+    FILE_DISK,
+    FILE_CONSOLE, // writes go to the screen; reads are not supported
+};
 
 // An open-file description, shared by every descriptor that refers to it.
+// It is free while ref_count is 0.
 struct file_t {
-    struct fat16_dir_entry_t entry;
+    enum file_kind_t kind;
+    uint32_t index; // root directory slot of a disk file
     uint32_t position;
     int ref_count;
 };
+
+// Finds a file's root directory slot (fat16_find), or makes one (fat16_create).
+typedef int32_t (*slot_fn)(struct fat16_volume_t *vol, const char *path);
 
 static struct fat16_volume_t volume;
 static struct file_t open_files[MAX_OPEN_FILES];
 
 void init_fs(void)
 {
-    struct fat16_disk_t disk = { ata_read, ata_init(), NULL }; // read-only for now
+    struct fat16_disk_t disk = { ata_read, ata_init(), ata_write };
 
     if (disk.sector_count == 0) {
         printk("[FATAL] No ATA disk on the primary bus\n");
@@ -71,51 +91,147 @@ static struct file_t *find_free_file(void)
     return NULL;
 }
 
-static void put_file(struct file_t *file)
+// The description behind fd if it is a disk file, else NULL.
+static struct file_t *disk_file(const struct process_t *proc, int fd)
 {
-    ASSERT(file->ref_count > 0);
-    file->ref_count--;
-    if (file->ref_count == 0) {
-        memset(&file->entry, 0, sizeof(file->entry));
-        file->position = 0;
+    if (!is_valid_fd(proc, fd) || proc->files[fd]->kind != FILE_DISK) {
+        return NULL;
     }
+    return proc->files[fd];
 }
 
-int file_open(struct process_t *proc, const char *path)
+// Is any description open on root directory slot index?
+static bool is_open(uint32_t index)
 {
-    int fd = find_free_fd(proc);
-    struct file_t *file = find_free_file();
+    for (int i = 0; i < MAX_OPEN_FILES; i++) {
+        const struct file_t *file = &open_files[i];
 
-    if (fd < 0 || file == NULL || !lookup(path, &file->entry)) {
-        return -1;
+        if (file->ref_count > 0 && file->kind == FILE_DISK && file->index == index) {
+            return true;
+        }
     }
+    return false;
+}
 
+// Start a description of the given kind on descriptor fd of proc.
+static int install(struct process_t *proc, int fd, struct file_t *file,
+                   enum file_kind_t kind, uint32_t index)
+{
+    file->kind = kind;
+    file->index = index;
     file->position = 0;
     file->ref_count = 1;
     proc->files[fd] = file;
     return fd;
 }
 
-int64_t file_read(struct process_t *proc, int fd, void *buffer, uint32_t size)
+static void put_file(struct file_t *file)
 {
-    if (!is_valid_fd(proc, fd)) {
+    ASSERT(file->ref_count > 0);
+    file->ref_count--;
+}
+
+// Give init the console on descriptors 0, 1 and 2, sharing one description.
+void file_open_console(struct process_t *proc)
+{
+    struct file_t *console = find_free_file();
+
+    ASSERT(console != NULL);
+    for (int fd = STDIN_FD; fd <= STDERR_FD; fd++) {
+        ASSERT(proc->files[fd] == NULL);
+    }
+    install(proc, STDIN_FD, console, FILE_CONSOLE, 0);
+    for (int fd = STDOUT_FD; fd <= STDERR_FD; fd++) {
+        proc->files[fd] = console;
+        console->ref_count++;
+    }
+}
+
+// Open the root directory slot get_slot gives for path on the lowest free
+// descriptor.
+static int open_slot(struct process_t *proc, const char *path, slot_fn get_slot)
+{
+    int fd = find_free_fd(proc);
+    struct file_t *file = find_free_file();
+
+    // Check for room first, so create never empties a file it cannot open.
+    if (fd < 0 || file == NULL) {
         return -1;
     }
+    int32_t index = get_slot(&volume, path);
+    if (index < 0) {
+        return -1;
+    }
+    return install(proc, fd, file, FILE_DISK, (uint32_t)index);
+}
 
-    struct file_t *file = proc->files[fd];
-    int64_t count = fat16_read(&volume, &file->entry, file->position, buffer, size);
+int file_open(struct process_t *proc, const char *path)
+{
+    return open_slot(proc, path, fat16_find);
+}
+
+// Create the file at path, or empty it if it exists, and open it.
+int file_create(struct process_t *proc, const char *path)
+{
+    return open_slot(proc, path, fat16_create);
+}
+
+// Remove the file at path. Fails if it is missing or open.
+int file_remove(const char *path)
+{
+    int32_t index = fat16_find(&volume, path);
+
+    if (index < 0 || is_open((uint32_t)index)) {
+        return -1;
+    }
+    return fat16_remove(&volume, path) == 0 ? 0 : -1;
+}
+
+int64_t file_read(struct process_t *proc, int fd, void *buffer, uint32_t size)
+{
+    struct file_t *file = disk_file(proc, fd);
+    struct fat16_dir_entry_t entry;
+
+    if (file == NULL || !fat16_entry(&volume, file->index, &entry)) {
+        return -1;
+    }
+    int64_t count = fat16_read(&volume, &entry, file->position, buffer, size);
     if (count > 0) {
         file->position += (uint32_t)count;
     }
     return count;
 }
 
-int64_t file_size(struct process_t *proc, int fd)
+// Write at the position, growing the file as needed. The position may not be
+// past the end, which it can be if the file was emptied while open.
+int64_t file_write(struct process_t *proc, int fd, const void *buffer, uint32_t size)
 {
     if (!is_valid_fd(proc, fd)) {
         return -1;
     }
-    return (int64_t)proc->files[fd]->entry.file_size;
+    struct file_t *file = proc->files[fd];
+
+    if (file->kind == FILE_CONSOLE) {
+        write_screen(buffer, size, CONSOLE_COLOR);
+        return size;
+    }
+    int64_t written = fat16_write(&volume, file->index, file->position, buffer, size);
+    if (written < 0) {
+        return -1;
+    }
+    file->position += (uint32_t)written;
+    return written;
+}
+
+int64_t file_size(struct process_t *proc, int fd)
+{
+    struct file_t *file = disk_file(proc, fd);
+    struct fat16_dir_entry_t entry;
+
+    if (file == NULL || !fat16_entry(&volume, file->index, &entry)) {
+        return -1;
+    }
+    return (int64_t)entry.file_size;
 }
 
 int file_close(struct process_t *proc, int fd)

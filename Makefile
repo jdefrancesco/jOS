@@ -93,7 +93,7 @@ $(BUILD)/boot/loader.bin: $(BUILD)/boot/stage2.bin $(BUILD)/boot/loader_c.bin
 	cat $^ > $@
 
 # ---- user space ----------------------------------------------------------
-USER_PROGS := init sh ls totalmem proctest echo cat ps
+USER_PROGS := init sh ls totalmem proctest echo cat ps rm filetest
 USER_CFLAGS := $(CFLAGS) -Ilib
 LIB_OBJS := $(BUILD)/lib/print.o $(BUILD)/lib/string.o $(BUILD)/lib/syscall.o $(BUILD)/lib/lib.o
 USER_LIB := $(BUILD)/lib/libjos.a

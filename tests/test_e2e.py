@@ -5,7 +5,11 @@ Run with `make test-e2e` (builds the image first). Uses JOS_IMAGE and
 QEMU_CPU from the environment when set.
 """
 import os
+import shutil
+import struct
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -17,7 +21,8 @@ BOOT_TIMEOUT_S = 20.0
 REPEATED_RUNS = 25  # well past NUM_PROC, so leaked processes would show up
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 # Every file on the disk, in the order the Makefile adds them.
-DISK_FILES = ["KERNEL.BIN", "INIT", "SH", "LS", "TOTALMEM", "PROCTEST", "ECHO", "CAT", "PS", "MOTD.TXT"]
+DISK_FILES = ["KERNEL.BIN", "INIT", "SH", "LS", "TOTALMEM", "PROCTEST", "ECHO", "CAT", "PS", "RM",
+              "FILETEST", "MOTD.TXT"]
 PROCTEST_OUTPUT = [
     "exec too many args: -1",
     "exec args too long: -1",
@@ -28,13 +33,44 @@ PROCTEST_OUTPUT = [
     "wait init: -1",
     "fork: ok",
 ]
+FILETEST_OUTPUT = [
+    "console: ok",
+    "create: ok",
+    "write: ok",
+    "read back: ok",
+    "fork shares the position: ok",
+    "create empties an open file: ok",
+    "remove: ok",
+    "bad requests: ok",
+    "create needs a free fd: ok",
+]
 MAX_ARGS = 16  # EXEC_MAX_ARGS in exec_args.h
+LS_NAME_WIDTH = 14  # NAME_COLUMN_WIDTH in user/ls/main.c
+SECTOR_SIZE = 512
+MBR_PART0 = 0x1BE
+FSCK = shutil.which("fsck_msdos") or shutil.which("fsck.fat")
 with open(os.path.join(ROOT, "rootfs", "motd.txt"), encoding="ascii") as motd_file:
     MOTD = motd_file.read().splitlines()
 
 
 def boot(memory_mb: int = 1024, cpu: str = CPU) -> QemuVM:
     return QemuVM(IMAGE, memory_mb=memory_mb, cpu=cpu)
+
+
+def read_partition(image: str) -> bytes:
+    """The FAT16 partition, from the first MBR entry."""
+    with open(image, "rb") as fh:
+        data = fh.read()
+    lba, sectors = struct.unpack_from("<II", data, MBR_PART0 + 8)
+    return data[lba * SECTOR_SIZE:(lba + sectors) * SECTOR_SIZE]
+
+
+def fat_copies(partition: bytes) -> list[bytes]:
+    bytes_per_sector, _, reserved, fat_count = struct.unpack_from("<HBHB", partition, 11)
+    (sectors_per_fat,) = struct.unpack_from("<H", partition, 22)
+    size = sectors_per_fat * bytes_per_sector
+    start = reserved * bytes_per_sector
+    return [partition[start + i * size:start + (i + 1) * size] for i in range(fat_count)]
 
 
 class ShellTest(unittest.TestCase):
@@ -162,6 +198,50 @@ class ShellTest(unittest.TestCase):
             [f"[ERROR] too many arguments (max {MAX_ARGS})"],
         )
 
+    # Tests that make files remove them again, so `ls` sees the disk as built.
+    def test_redirect_sends_output_to_a_new_file(self) -> None:
+        self.addCleanup(self.vm.run_command, "rm out.txt")
+        self.assertEqual(self.vm.run_command("echo hello file > out.txt"), [])
+        self.assertEqual(self.vm.run_command("cat out.txt"), ["hello file"])
+        self.assertIn(f"{'OUT.TXT':<{LS_NAME_WIDTH}}11", self.vm.run_command("ls"))
+
+    def test_redirect_replaces_what_the_file_held(self) -> None:
+        self.addCleanup(self.vm.run_command, "rm out.txt")
+        self.vm.run_command("cat motd.txt motd.txt >out.txt")
+        self.assertEqual(self.vm.run_command("cat out.txt"), MOTD + MOTD)
+        self.vm.run_command("echo short > out.txt")
+        self.assertEqual(self.vm.run_command("cat out.txt"), ["short"])
+        self.assertEqual(self.vm.run_command("> out.txt"), [])  # no command: just empty it
+        self.assertIn(f"{'OUT.TXT':<{LS_NAME_WIDTH}}0", self.vm.run_command("ls"))
+
+    def test_errors_still_reach_the_screen_when_output_is_redirected(self) -> None:
+        self.addCleanup(self.vm.run_command, "rm out.txt")
+        self.assertEqual(self.vm.run_command("cat nofile.txt motd.txt > out.txt"),
+                         ["cat: nofile.txt: no such file"])
+        self.assertEqual(self.vm.run_command("cat out.txt"), MOTD)
+
+    def test_redirect_needs_one_file_name(self) -> None:
+        self.assertEqual(self.vm.run_command("echo hi >"), ["[ERROR] > needs a file name"])
+        self.assertEqual(self.vm.run_command("echo $?"), ["1"])
+        self.assertEqual(self.vm.run_command("echo hi > a.txt > b.txt"),
+                         ["[ERROR] only one > per command"])
+
+    def test_redirect_reports_a_file_it_cannot_create(self) -> None:
+        self.assertEqual(self.vm.run_command("echo hi > toolongname.txt"),
+                         ["[ERROR] toolongname.txt: cannot create"])
+        self.assertEqual(self.vm.run_command("echo $?"), ["1"])
+
+    def test_rm_removes_files_and_reports_missing_ones(self) -> None:
+        self.vm.run_command("echo bye > gone.txt")
+        self.assertEqual(self.vm.run_command("rm gone.txt nofile.txt"),
+                         ["rm: nofile.txt: cannot remove"])
+        self.assertEqual(self.vm.run_command("echo $?"), ["1"])
+        self.assertEqual(self.vm.run_command("cat gone.txt"), ["cat: gone.txt: no such file"])
+        self.assertEqual(self.vm.run_command("rm"), ["usage: rm FILE..."])
+
+    def test_file_system_calls(self) -> None:
+        self.assertEqual(self.vm.run_command("filetest"), FILETEST_OUTPUT)
+
 
 class BootEnvironmentTest(unittest.TestCase):
     def test_boots_with_little_ram(self) -> None:
@@ -181,6 +261,49 @@ class BootEnvironmentTest(unittest.TestCase):
     def test_loader_reports_missing_cpu_features(self) -> None:
         with boot(cpu="qemu64") as vm:
             vm.wait_for("jOS loader: CPU lacks long mode or 1 GiB pages", timeout=BOOT_TIMEOUT_S)
+
+
+class WritableDiskTest(unittest.TestCase):
+    """Boots a copy of the image and keeps what the guest writes to it."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="jos-disk-")
+        self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
+        self.image = os.path.join(tmp.name, "jos.img")
+        shutil.copyfile(IMAGE, self.image)
+
+    def boot_copy(self) -> QemuVM:
+        return QemuVM(self.image, cpu=CPU, snapshot=False)
+
+    def test_files_written_in_the_shell_survive_a_reboot(self) -> None:
+        with self.boot_copy() as vm:
+            vm.wait_for_prompt(timeout=BOOT_TIMEOUT_S)
+            vm.run_command("echo kept across reboots > keep.txt")
+            vm.run_command("echo short lived > gone.txt")
+            vm.run_command("rm gone.txt")
+        with self.boot_copy() as vm:
+            vm.wait_for_prompt(timeout=BOOT_TIMEOUT_S)
+            self.assertEqual(vm.run_command("cat keep.txt"), ["kept across reboots"])
+            self.assertEqual(vm.run_command("cat gone.txt"), ["cat: gone.txt: no such file"])
+
+    def test_the_disk_is_consistent_after_writing(self) -> None:
+        with self.boot_copy() as vm:
+            vm.wait_for_prompt(timeout=BOOT_TIMEOUT_S)
+            self.assertEqual(vm.run_command("filetest"), FILETEST_OUTPUT)
+            vm.run_command("cat motd.txt motd.txt > two.txt")
+            vm.run_command("echo one > one.txt")
+            vm.run_command("rm one.txt")
+        partition = read_partition(self.image)
+        copies = fat_copies(partition)
+        self.assertTrue(all(copy == copies[0] for copy in copies[1:]), "the FAT copies differ")
+        if FSCK is None:
+            self.skipTest("FAT copies match; no fsck_msdos or fsck.fat for the full check")
+        path = os.path.join(self.tmp, "partition.img")
+        with open(path, "wb") as fh:
+            fh.write(partition)
+        result = subprocess.run([FSCK, "-n", path], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

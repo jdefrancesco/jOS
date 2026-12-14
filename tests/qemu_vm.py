@@ -90,8 +90,11 @@ class QemuVM:
     """A jOS VM. Use as a context manager so QEMU is always shut down."""
 
     def __init__(self, image: str, memory_mb: int = 1024,
-                 cpu: str = "qemu64,+pdpe1gb") -> None:
+                 cpu: str = "qemu64,+pdpe1gb", snapshot: bool = True) -> None:
+        """With snapshot (the default) the guest's disk writes are thrown away
+        when QEMU exits; without it they go to image."""
         self._image = image
+        self._snapshot = snapshot
         self._memory_mb = memory_mb
         self._cpu = cpu
         self._tmp = ""
@@ -101,8 +104,9 @@ class QemuVM:
     def __enter__(self) -> QemuVM:
         self._tmp = tempfile.mkdtemp(prefix="jos-e2e-")
         qmp_path = os.path.join(self._tmp, "qmp.sock")
+        drive = f"file={self._image},format=raw" + (",snapshot=on" if self._snapshot else "")
         self._proc = subprocess.Popen(
-            ["qemu-system-x86_64", "-drive", f"file={self._image},format=raw,snapshot=on",
+            ["qemu-system-x86_64", "-drive", drive,
              "-m", str(self._memory_mb), "-cpu", self._cpu, "-display", "none",
              "-no-reboot", "-qmp", f"unix:{qmp_path},server,nowait"],
             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)

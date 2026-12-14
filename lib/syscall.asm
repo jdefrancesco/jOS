@@ -20,6 +20,8 @@ Section .text
 %define SYS_READDIR        12
 %define SYS_GETPID         13
 %define SYS_PROCINFO       14
+%define SYS_CREATE         15
+%define SYS_REMOVE         16
 
 ; EXPORT These symbolS
 global writeu
@@ -37,6 +39,8 @@ global execu
 global readdiru
 global getpidu
 global procinfou
+global createu
+global removeu
 
 ; syscall0 NR
 %macro syscall0 1
@@ -85,8 +89,8 @@ global procinfou
     ret
 %endmacro
 
-;int writeu(char *buff (rdi), int buffer_size (rsi));
-writeu:            syscall2 SYS_WRITE
+;int64_t writeu(int fd (rdi), const void *buffer (rsi), uint32_t size (rdx));
+writeu:            syscall3 SYS_WRITE
 sleepu:            syscall1 SYS_SLEEP
 exitu:             syscall1 SYS_EXIT
 waitu:             syscall2 SYS_WAIT
@@ -101,3 +105,5 @@ execu:             syscall2 SYS_EXEC
 readdiru:          syscall2 SYS_READDIR
 getpidu:           syscall0 SYS_GETPID
 procinfou:         syscall2 SYS_PROCINFO
+createu:           syscall1 SYS_CREATE
+removeu:           syscall1 SYS_REMOVE

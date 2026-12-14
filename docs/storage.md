@@ -1,14 +1,14 @@
 # Storage
 
-The boot disk is read through three layers:
+The boot disk is read and written through three layers:
 
 ```
-user programs        openu / readu / readdiru / execu
+user programs        openu / createu / readu / writeu / removeu / readdiru / execu
       │
-file.c               file descriptors and open files     (kernel only)
+file.c               file descriptors, open files, the console   (kernel only)
       │
 fat16.c              FAT16 mounting and reading, over a sector-read callback
-fat16_write.c        creating, writing and removing files (not used yet)
+fat16_write.c        creating, writing and removing files         (kernel only)
       │
 ata.c                polled ATA PIO driver, primary master, LBA28
       │
@@ -143,8 +143,8 @@ typedef bool (*fat16_write_fn)(uint32_t lba, uint32_t count, const void *buffer)
 struct fat16_disk_t { fat16_read_fn read; uint32_t sector_count; fat16_write_fn write; };
 ```
 
-The kernel and loader pass `{ ata_read, ata_init(), NULL }`: a `NULL` write
-function makes the volume read-only. The unit tests pass a fake disk that can
+The kernel passes `{ ata_read, ata_init(), ata_write }`. The loader passes
+`NULL` as the write function, which makes the volume read-only. The unit tests pass a fake disk that can
 fail chosen sectors. The module depends only on `<stdint.h>` and
 `<stdbool.h>`, so it also compiles on the host. Helpers shared with the
 write side are declared in [fat16_internal.h](../fat16_internal.h).
@@ -211,8 +211,8 @@ through the data cache.
 
 [fat16_write.c](../fat16_write.c), declared in
 [fat16_write.h](../fat16_write.h), changes the root directory of a volume
-mounted with a write function. Nothing in the kernel calls it yet: the
-system calls come next.
+mounted with a write function. The kernel reaches it through
+[file descriptors](#file-descriptors).
 
 | Function | Does | Returns |
 | -------- | ---- | ------- |
@@ -265,26 +265,58 @@ end of a file (holes).
 [file.c](../file.c) sits on top of FAT16 and is what the system calls use:
 
 - **Per process:** `files[16]` in `struct process_t`, a table of pointers.
-- **System-wide:** 64 open-file descriptions (`struct file_t`). Each holds
-  a copy of the directory entry, a read position and a reference count.
+- **System-wide:** 64 open-file descriptions (`struct file_t`). Each is
+  either the console or a disk file, and holds a position and a reference
+  count. A disk file's description holds its root directory index, not a
+  copy of its entry.
 
 `fork()` copies the pointers and bumps the reference counts, so a parent and
-child share read positions, as on UNIX. `close` drops one reference, `exit`
+child share positions, as on UNIX. `close` drops one reference, `exit`
 closes every descriptor, and a description is freed when its last
-reference goes. `exec` keeps open files.
+reference goes. `exec` keeps open files, which is how the shell hands a
+program a file as its output. A new descriptor is always the lowest free
+one.
+
+### The console
+
+When the kernel starts `INIT` it gives it descriptors 0, 1 and 2, all
+sharing one console description; every other process inherits them through
+`fork`. Writing to the console prints in yellow (and copies to port `0xe9`).
+Reading it fails: keys still come from `keyboard_readu`.
+
+### Disk files
+
+Every disk descriptor can both read and write:
+
+- **`openu(path)`** opens an existing file at position 0.
+- **`createu(path)`** creates the file, or empties it if it exists. It
+  checks for a free descriptor and description first, so it never empties a
+  file it then cannot open.
+- **`writeu(fd, buf, size)`** writes at the position, growing the file,
+  and moves the position on. It is all or nothing (see
+  [Writing files](#writing-files)).
+- **`removeu(path)`** fails while any description has the file open. FAT has
+  no way to keep a removed file's clusters for the processes still using it,
+  so it refuses instead, as Windows does.
+
+Each read, write and size request looks up the file's directory entry again.
+Its size and first cluster change as it is written, so a description never
+works from a stale copy. If one descriptor empties a file with `createu`,
+the others see it empty. A position left past the new end reads nothing,
+and writing there fails, since FAT16 files cannot have holes.
+
+A system call runs with interrupts off, so no two of these operations ever
+interleave, and the FAT16 code needs no locking.
 
 | Kernel function | Used by |
 | --------------- | ------- |
-| `init_fs()` | boot: `ata_init`, `fat16_mount`, prints the disk size |
-| `file_open/read/size/close` | the file system calls |
+| `init_fs()` | boot: `ata_init`, `fat16_mount` with `ata_write`, prints the disk size |
+| `file_open_console(proc)` | `INIT`'s descriptors 0-2 |
+| `file_open/create/read/write/size/close` | the file system calls |
+| `file_remove(path)` | `removeu` |
 | `file_readdir(cursor, &dirent)` | `readdiru`; -1 on a disk error |
 | `file_stat_size`, `file_load` | `exec` and loading `INIT` |
 
-A disk error and a missing file both come back to user programs as -1
-(except `readdir`, which reports disk errors separately). The `[ata] ...`
-console line shows what actually happened.
-
-Writing files is the next milestone. The driver can write sectors
-(`ata_write`) and the FAT16 layer can create, write and remove files
-([Writing files](#writing-files)); still to come are the system calls that
-use them.
+A disk error, a missing file and a full disk all come back to user programs
+as -1 (except `readdir`, which reports disk errors separately). The
+`[ata] ...` console line shows what actually happened when the disk failed.

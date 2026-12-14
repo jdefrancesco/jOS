@@ -191,6 +191,8 @@ static void init_user_process(void)
         printk("[FATAL] Cannot load %s from the boot disk\n", INIT_PATH);
         ASSERT(0);
     }
+    // Every process inherits these from init through fork.
+    file_open_console(proc);
     exec_args_init(&args);
     has_args = exec_args_push(&args, INIT_PATH);
     ASSERT(has_args);
