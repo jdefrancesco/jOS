@@ -4,7 +4,7 @@
 #   make run        boot it in QEMU
 #   make bochs      boot it in Bochs (see bochsrc)
 #   make test       host unit tests + QEMU end-to-end tests
-#   make coverage   line coverage of the host-tested code (fat16.c, exec_args.c)
+#   make coverage   line coverage of the host-tested code (fat16.c, exec_args.c, ata.c)
 #   make clean
 
 AS      := nasm

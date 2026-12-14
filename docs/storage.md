@@ -1,0 +1,216 @@
+# Storage
+
+The boot disk is read through three layers:
+
+```
+user programs        openu / readu / readdiru / execu
+      │
+file.c               file descriptors and open files     (kernel only)
+      │
+fat16.c              read-only FAT16 over a sector-read callback
+      │
+ata.c                polled ATA PIO driver, primary master, LBA28
+      │
+disk
+```
+
+`fat16.c` and `ata.c` are also linked into the boot loader, so the loader
+and the kernel read the disk with the same code (see
+[boot](boot.md#4-loader-c-stage)).
+
+## Disk layout
+
+[tools/mkimg.py](../tools/mkimg.py) writes the whole image directly. It
+needs no mounting, `mtools` or root.
+
+| LBA | Contents |
+| --- | -------- |
+| 0 | MBR: `boot.bin` plus one partition entry (type `0x06`, FAT16, active) |
+| 1-62 | Stage 2 loader with its C stage appended (`loader.bin`) |
+| 63 to end | FAT16 partition |
+
+The geometry is `DISK_CYLINDERS` (16) × 16 heads × 63 sectors, which gives
+16128 sectors, or 8064 KiB.
+
+`mkimg.py` lays out the FAT16 volume like this:
+
+- **Boot sector:** 1 reserved sector holding the BPB, volume label `JOS`.
+- **FATs:** 2 copies, each just large enough for the cluster count.
+- **Root directory:** 512 entries (32 sectors). The first entry is the
+  volume label, and files follow in the order given.
+- **Data:** each file is stored in consecutive clusters with an ordinary
+  FAT chain.
+
+`mkimg.py` uses the smallest cluster size that gives a valid FAT16 volume
+(4085 to 65524 clusters). On the 8 MiB image that is one sector per
+cluster. Names must be 8.3 using `A-Z 0-9 _ -`; `mkimg.py` rejects anything
+else, and duplicate names too.
+
+The Makefile puts these files on the disk:
+
+- `KERNEL.BIN`.
+- Every program in `USER_PROGS`, stored under its name in upper case
+  (`init` → `INIT`).
+- Every regular file directly under `rootfs/`, such as `MOTD.TXT`.
+
+## ATA driver
+
+[ata.c](../ata.c) drives the primary ATA master with polled PIO. It has two
+entry points, declared in [ata.h](../ata.h):
+
+```c
+uint32_t ata_init(void);                                  // size in sectors, or 0 if no disk
+bool     ata_read(uint32_t lba, uint32_t count, void *buffer);
+```
+
+### Registers
+
+| Port | Read | Write |
+| ---- | ---- | ----- |
+| `0x1f0` | data (16-bit) | data |
+| `0x1f1` | error | |
+| `0x1f2` | | sector count (0 means 256) |
+| `0x1f3`-`0x1f5` | | LBA bits 0-23 |
+| `0x1f6` | | drive select: `0xe0` = master, LBA, plus LBA bits 24-27 |
+| `0x1f7` | status | command |
+| `0x3f6` | alternate status (no side effects) | device control: `nIEN` (0x02), `SRST` (0x04) |
+
+Port I/O goes through `in_byte`, `out_byte` and `in_words` (`rep insw`),
+declared in [io.h](../io.h) and implemented in
+[klib_asm.asm](../klib_asm.asm).
+
+### Detecting the disk
+
+`ata_init()`:
+
+1. Sets `nIEN`, so the drive raises no interrupts. IRQ 14 is masked at the
+   PIC anyway, and every transfer is polled.
+2. Reads the status. `0xff` means nothing is attached (a floating bus).
+3. Waits for `BSY` to clear. A drive still spinning up ignores register
+   writes, so nothing is written before this.
+4. Selects the master and sends IDENTIFY (`0xec`). A status of 0, an error,
+   or an ATAPI signature in the LBA registers means "no disk".
+5. Reads the 256 IDENTIFY words. Words 60-61 hold the LBA28 sector count,
+   capped at 2^28.
+
+### Reading
+
+`ata_read()` refuses any range that is not wholly on the disk, before
+sending anything. It then reads in commands of at most 255 sectors (the
+count register is 8 bits). For each command it:
+
+1. Checks the drive is idle (`ready_for_command()`): not busy, no error, no
+   data pending. If the drive is not idle, it is left over from an earlier
+   failure, so the driver logs it and resets the drive.
+2. Writes the drive select and LBA registers and sends READ SECTORS
+   (`0x20`).
+3. For each sector, waits about 400 ns (four alternate-status reads), polls
+   until `BSY` clears and `DRQ` is set, and reads 256 words.
+
+Polling gives up after 1,000,000 status reads. On an error, a drive fault or
+a timeout, the driver prints the status and error registers and does a
+software reset (`SRST` held, released, a recovery wait, then a wait for
+`BSY`), so the next command starts clean. Delays are counted in
+alternate-status reads, assuming each takes at least 100 ns.
+
+Not supported: the slave drive, the secondary bus, LBA48 (disks larger than
+128 GiB), DMA, drive interrupts, and writing.
+
+## FAT16 reader
+
+[fat16.c](../fat16.c) knows nothing about ATA. It reads through a callback:
+
+```c
+typedef bool (*fat16_read_fn)(uint32_t lba, uint32_t count, void *buffer);
+struct fat16_disk_t { fat16_read_fn read; uint32_t sector_count; };
+```
+
+The kernel and loader pass `{ ata_read, ata_init() }`. The unit tests pass a
+fake disk that can fail chosen sectors. The module depends only on
+`<stdint.h>` and `<stdbool.h>`, so it also compiles on the host.
+
+### Mounting
+
+`fat16_mount()` treats everything on disk as untrusted:
+
+- **The MBR** needs its `0x55aa` signature, and partition 0 must be non-empty
+  and lie on the disk.
+- **The boot sector** needs its signature and sane BPB fields: 512-byte
+  sectors, a power-of-two cluster size of at most 128 sectors, 1 to 4 FATs,
+  and a whole number of root directory sectors.
+- **The geometry** is computed in 64 bits. The volume must fit in the
+  partition, the cluster count must be in the FAT16 range (4085-65524), and
+  the FAT must have an entry for every cluster.
+
+`struct fat16_volume_t` then holds the LBAs of the FAT, root directory and
+data area, plus two one-sector caches: one for FAT sectors and one for
+directory and partial data sectors.
+
+### Looking up files
+
+| Function | Returns |
+| -------- | ------- |
+| `fat16_find(vol, path)` | root directory index of a regular file, `FAT16_NOT_FOUND` (-1), or `FAT16_IO_ERROR` (-2) |
+| `fat16_entry(vol, index, &entry)` | copies one directory entry |
+| `fat16_next_entry(vol, start)` | next listable entry (file or directory), for `readdir` |
+| `fat16_format_name(&entry, out)` | `"NAME.EXT"` for display |
+
+Lookups work only in the root directory. A path is one 8.3 name in any case
+(`ls`, `motd.txt`, `KERNEL.BIN`): 1-8 name characters, optionally a dot and
+1-3 extension characters, using letters, digits, `_` and `-`. Anything else,
+including a leading `/`, is simply not found.
+
+The scan skips deleted entries, long-file-name entries and the volume
+label, and it stops at the first never-used entry (name byte `0x00`), as
+FAT requires. Lookups only match regular files, not directories.
+
+### Reading files
+
+`fat16_read(vol, &entry, offset, buf, size)` copies up to `size` bytes from
+`offset`. It returns the count, 0 at or past the end of the file, or -1. It
+checks the cluster chain as it goes:
+
+- **A file cannot be bigger than the volume.** If the directory entry claims
+  more clusters than the volume has, the read fails before following any
+  link. This also bounds every chain walk.
+- **Every cluster it reaches must be a data cluster.** A free, reserved or
+  out-of-range link fails the read, so a corrupt FAT can never send reads
+  outside the data area or outside the caller's buffer.
+- **A read that reaches end of file checks the chain ends there.** The
+  file's last cluster must link to end-of-chain. A loop or an over-long
+  chain fails at that point.
+- **Only the links a read needs are followed.** Reading a file piece by
+  piece does not re-check the whole chain each time. The flip side is that
+  a read before a break in the chain succeeds; only reads that reach the
+  break fail.
+
+Whole sectors are read straight into the caller's buffer; partial sectors go
+through the data cache.
+
+## File descriptors
+
+[file.c](../file.c) sits on top of FAT16 and is what the system calls use:
+
+- **Per process:** `files[16]` in `struct process_t`, a table of pointers.
+- **System-wide:** 64 open-file descriptions (`struct file_t`). Each holds
+  a copy of the directory entry, a read position and a reference count.
+
+`fork()` copies the pointers and bumps the reference counts, so a parent and
+child share read positions, as on UNIX. `close` drops one reference, `exit`
+closes every descriptor, and a description is freed when its last
+reference goes. `exec` keeps open files.
+
+| Kernel function | Used by |
+| --------------- | ------- |
+| `init_fs()` | boot: `ata_init`, `fat16_mount`, prints the disk size |
+| `file_open/read/size/close` | the file system calls |
+| `file_readdir(cursor, &dirent)` | `readdiru`; -1 on a disk error |
+| `file_stat_size`, `file_load` | `exec` and loading `INIT` |
+
+A disk error and a missing file both come back to user programs as -1
+(except `readdir`, which reports disk errors separately). The `[ata] ...`
+console line shows what actually happened.
+
+Writing files is the next milestone. It needs `ata_write`, cluster
+allocation in the FAT, directory entry updates, and system calls to create,
+write and remove files.

@@ -8,6 +8,9 @@ Don't end up like me kids...
 
 ![ss-jOS](screenshots/ss-jOS.png)
 
+How it all works, from the boot sector to the shell, is explained in
+[docs/](docs/README.md).
+
 ## Building and running
 
 You need `nasm`, an `x86_64-elf` cross toolchain (gcc, ld, objcopy, ar),
@@ -54,6 +57,7 @@ partition holding the kernel, every program in `user/` and the files in
 | Path | What |
 |------|------|
 | `boot/` | MBR, stage 2 loader and its C stage |
+| `docs/` | how jOS works: boot, memory, processes, system calls, storage, user space, testing |
 | `*.c`, `*.asm` (top level) | the kernel |
 | `ata.c` | polled ATA PIO driver (primary master, LBA28), shared by loader and kernel |
 | `fat16.c` | read-only FAT16 parser over a sector-read callback, shared by loader, kernel and tests |
@@ -85,6 +89,8 @@ the arguments. Pointers must lie inside the caller's user page.
 | 5 | total_memory() | 13 | getpid() |
 | 6 | open(path) | 14 | procinfo(cursor, info) |
 | 7 | read(fd, buf, len) | | |
+
+Arguments, return values and how to add a call: [docs/syscalls.md](docs/syscalls.md).
 
 ## TODO
 
