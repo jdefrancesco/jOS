@@ -1,9 +1,9 @@
 #include <stdint.h>
 
 #include "trap.h"
-#include "print.h"
-#include "debug.h"
-#include "klib.h"
+#include "print.h"  // IWYU pragma: keep
+#include "debug.h"// IWYU pragma: keep
+#include "klib.h" // IWYU pragma: keep
 #include "memory.h"
 #include "process.h"
 #include "syscall.h"

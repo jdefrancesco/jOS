@@ -1,5 +1,6 @@
 .vscode
 *.lock
+.dskditto.log
 *.txt
 bochs.log
 .DS_Store
