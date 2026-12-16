@@ -46,32 +46,35 @@ struct page_t {
 #define MAX_ADDR 0xffff800040000000
 
 // A process's memory lives in the 2 MiB window [USER_BASE, USER_END): its
-// program image from USER_BASE up, its stack in the top USER_STACK_SIZE
-// bytes, and nothing mapped in between. A stack that outgrows its pages
-// faults instead of running into the program.
+// program image from USER_BASE up, then its heap from the next page up
+// (grown by sbrk), its stack in the top USER_STACK_SIZE bytes, and nothing
+// mapped in between. A stack that outgrows its pages faults instead of
+// running into the heap or the program.
 #define USER_BASE 0x400000
 #define USER_END (USER_BASE + LARGE_PAGE_SIZE)
 #define USER_STACK_SIZE (64 * 1024)
 #define USER_STACK_BOTTOM (USER_END - USER_STACK_SIZE)
-// Even the largest image leaves an unmapped guard page below the stack.
-#define USER_IMAGE_MAX (USER_STACK_BOTTOM - PAGE_SIZE - USER_BASE)
+// Neither the largest image nor the largest heap reaches the unmapped guard
+// page below the stack.
+#define USER_HEAP_LIMIT (USER_STACK_BOTTOM - PAGE_SIZE)
+#define USER_IMAGE_MAX (USER_HEAP_LIMIT - USER_BASE)
 
-/* ******************************
- * Function Prototypes..
- * ******************************
- */
+// Function Prototypes
 
 void init_memory(void);
 void *kalloc(void);
 void kfree(uint64_t v);
+
 /// @brief Get the amount of usable RAM.
 /// @return Usable RAM in MiB, from the E820 map.
 uint64_t get_total_mem(void);
+
 /// @brief Get the amount of free memory.
 /// @return Bytes of free frames the kernel can still hand out.
 uint64_t get_free_mem(void);
 
 void init_kvm(void);
+
 /// @brief Get the kernel's address for physical memory.
 ///
 /// The kernel map covers RAM up to the last free frame, rounded up to
@@ -81,14 +84,17 @@ void init_kvm(void);
 /// @return The kernel's address for size bytes of physical memory at pa,
 ///         or NULL if the kernel map does not cover them all.
 const void *phys_to_virt(uint64_t pa, uint64_t size);
+
 /// @brief Make a page map for a new process.
 /// @return A new page map holding only the kernel's half, or 0 if out of
 ///         memory.
 uint64_t setup_kvm(void);
 void switch_vm(uint64_t map);
+
 /// @brief Load CR3 (trap_asm.asm), switching address spaces.
 /// @param map Physical address of a PML4.
 void load_cr3(uint64_t map);
+
 /// @brief Read CR3 (trap_asm.asm).
 /// @return Physical address of the PML4 in use.
 uint64_t read_cr3(void);
