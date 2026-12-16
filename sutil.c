@@ -3,8 +3,8 @@
 // It will eliminate a lot of common C bugs and attempts to abide by CERT C standards. The kernel should try to use
 // the functions provided here unless some task has an edge case that prohibits it.
 //
-// Visiit the github page for safe_c to see how you can properly use the provided utility functions.
-//
+
+/
 
 #include <stddef.h>
 #include <stdint.h>
@@ -17,8 +17,6 @@
 #include <sys/types.h>
 
 #include "sutil.h"
-
-
 
 /**
  * @brief Computes the length of a string up to a maximum number of characters.
@@ -646,5 +644,9 @@ safe_bounds_check(size_t offset, size_t size, size_t buf_size)
     return sbounds_check(offset, size, buf_size);
 }
 
+<<<<<<< HEAD
 
+=======
+#endif /* SAFE_C_H */
+>>>>>>> f2960c96c2ce14c0ec8036a11793ce5294bc83d3
 
