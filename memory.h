@@ -46,15 +46,18 @@ struct page_t {
 #define MAX_ADDR 0xffff800040000000
 
 // A process's memory lives in the 2 MiB window [USER_BASE, USER_END): its
-// program image from USER_BASE up, its stack in the top USER_STACK_SIZE
-// bytes, and nothing mapped in between. A stack that outgrows its pages
-// faults instead of running into the program.
+// program image from USER_BASE up, then its heap from the next page up
+// (grown by sbrk), its stack in the top USER_STACK_SIZE bytes, and nothing
+// mapped in between. A stack that outgrows its pages faults instead of
+// running into the heap or the program.
 #define USER_BASE 0x400000
 #define USER_END (USER_BASE + LARGE_PAGE_SIZE)
 #define USER_STACK_SIZE (64 * 1024)
 #define USER_STACK_BOTTOM (USER_END - USER_STACK_SIZE)
-// Even the largest image leaves an unmapped guard page below the stack.
-#define USER_IMAGE_MAX (USER_STACK_BOTTOM - PAGE_SIZE - USER_BASE)
+// Neither the largest image nor the largest heap reaches the unmapped guard
+// page below the stack.
+#define USER_HEAP_LIMIT (USER_STACK_BOTTOM - PAGE_SIZE)
+#define USER_IMAGE_MAX (USER_HEAP_LIMIT - USER_BASE)
 
 /* ******************************
  * Function Prototypes..
