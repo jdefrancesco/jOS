@@ -1,9 +1,10 @@
 
-// print.c is part of the jOS kernel project.
-//
-// This file implements basic string formatting and conversion tasks.
-// The code is a bit sloppy, I will make it more elegant as I progress.
-//
+/// @file
+/// print.c is part of the jOS kernel project.
+///
+/// This file implements basic string formatting and conversion tasks.
+/// The code is a bit sloppy, I will make it more elegant as I progress.
+///
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
@@ -23,7 +24,11 @@
 #define DIGITS_BUFF_SIZE 25
 
 
-// Unsigned decimal to string formatting function.
+/// @brief Unsigned decimal to string formatting function.
+/// @param[out] buffer Output buffer; not NUL-terminated.
+/// @param pos Index in buffer where the digits go.
+/// @param digits Value to format.
+/// @return Number of characters written.
 static size_t udec_to_string(char *buffer, size_t pos, uint64_t digits)
 {
     // const char * const kDecDigits = DEC_DIGITS;
@@ -45,6 +50,11 @@ static size_t udec_to_string(char *buffer, size_t pos, uint64_t digits)
 }
 
 
+/// @brief Signed decimal to string formatting function.
+/// @param[out] buffer Output buffer; not NUL-terminated.
+/// @param pos Index in buffer where the number goes.
+/// @param digits Value to format, with a '-' if negative.
+/// @return Number of characters written.
 static size_t dec_to_string(char *buffer, size_t pos, int64_t digits)
 {
     size_t sz = 0;
@@ -61,8 +71,11 @@ static size_t dec_to_string(char *buffer, size_t pos, int64_t digits)
 }
 
 
-/// read_string will read a string into a buffer and return number
-//  of characters read into buffer.
+/// @brief Copy a string into a buffer, without its NUL.
+/// @param[out] buffer Output buffer.
+/// @param pos Index in buffer where the string goes.
+/// @param str NUL-terminated string.
+/// @return Number of characters read into buffer.
 static size_t read_string(char *buffer, size_t pos, const char *str)
 {
     size_t i = 0;
@@ -73,7 +86,11 @@ static size_t read_string(char *buffer, size_t pos, const char *str)
     return i;
 }
 
-// Dump string from hex.
+/// @brief Format a value as upper-case hex digits followed by 'h'.
+/// @param[out] buffer Output buffer; not NUL-terminated.
+/// @param pos Index in buffer where the digits go.
+/// @param digits Value to format.
+/// @return Number of characters written, the 'h' included.
 static int hex_to_string(char *buffer, size_t pos, uint64_t digits)
 {
     char digits_buffer[DIGITS_BUFF_SIZE];
@@ -96,8 +113,13 @@ static int hex_to_string(char *buffer, size_t pos, uint64_t digits)
 
 }
 
-// Format into a buffer and write it to fd. Will add more format specifiers
-// as we move along.
+/// @brief Format into a buffer and write it to fd.
+///
+/// Will add more format specifiers as we move along.
+/// @param fd Descriptor to write to.
+/// @param format Format string, as for printf.
+/// @param args One argument per conversion.
+/// @return Number of characters written, or -1.
 static int vdprintf(int fd, const char *format, va_list args)
 {
     char buffer[MAX_BUFF_SIZE] = {0};

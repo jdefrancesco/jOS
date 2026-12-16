@@ -1,6 +1,9 @@
 #ifndef _SYSCALL_H_
 #define _SYSCALL_H_
 
+/// @file
+/// @brief System call numbers and the int 0x80 dispatcher (syscall.c).
+
 #include "trap.h"
 
 // System call numbers (rax). Keep in sync with lib/syscall.asm.

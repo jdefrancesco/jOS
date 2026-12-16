@@ -1,6 +1,9 @@
 #ifndef _KEYBOARD_H
 #define _KEYBOARD_H
 
+/// @file
+/// @brief PS/2 keyboard input (keyboard.c).
+
 #include <stdint.h>
 
 struct keyboard_buffer_t {

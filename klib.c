@@ -1,3 +1,6 @@
+/// @file
+/// @brief Intrusive linked lists, used for the scheduler's queues. The
+///        functions are documented in klib.h.
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>

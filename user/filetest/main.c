@@ -1,6 +1,7 @@
-// filetest - exercises the file system calls for the end-to-end tests.
-// Each check prints "NAME: ok" or "NAME: bad". The files it makes are
-// removed again, so the disk is left as it was found.
+/// @file
+/// filetest - exercises the file system calls for the end-to-end tests.
+/// Each check prints "NAME: ok" or "NAME: bad". The files it makes are
+/// removed again, so the disk is left as it was found.
 #include <stdbool.h>
 
 #include "lib.h"
@@ -19,11 +20,17 @@
 #define TOO_LONG_NAME "toolongname.txt"
 #define MISSING_NAME "nofile.txt"
 
+/// @brief Print a check's result as "NAME: ok" or "NAME: bad".
+/// @param name Name of the check.
+/// @param ok Whether it passed.
 static void report(const char *name, bool ok)
 {
     printf("%s: %s\n", name, ok ? "ok" : "bad");
 }
 
+/// @brief Fill buffer with a repeating pattern of lower-case letters.
+/// @param[out] buffer Buffer to fill.
+/// @param size Its size in bytes.
 static void fill(char *buffer, uint32_t size)
 {
     for (uint32_t i = 0; i < size; i++) {
@@ -31,8 +38,11 @@ static void fill(char *buffer, uint32_t size)
     }
 }
 
-// Read from fd's position to the end, up to max bytes. Returns the count,
-// or -1.
+/// @brief Read from fd's position to the end, up to max bytes.
+/// @param fd Descriptor to read.
+/// @param[out] buffer Room for max bytes.
+/// @param max Most bytes to read.
+/// @return The count, or -1.
 static int64_t read_all(int fd, char *buffer, uint32_t max)
 {
     int64_t total = 0;
@@ -44,7 +54,8 @@ static int64_t read_all(int fd, char *buffer, uint32_t max)
     return count < 0 ? -1 : total;
 }
 
-// The console descriptors write to the screen and cannot be read.
+/// @brief Check that the console descriptors write to the screen and cannot
+///        be read.
 static void check_console(void)
 {
     char byte = 0;
@@ -56,7 +67,8 @@ static void check_console(void)
     report("console", ok);
 }
 
-// Returns the descriptor of a new, empty FILE_A, or -1.
+/// @brief Check that createu() makes an empty file.
+/// @return The descriptor of a new, empty FILE_A, or -1.
 static int check_create(void)
 {
     int fd = createu(FILE_A);
@@ -65,7 +77,9 @@ static int check_create(void)
     return fd;
 }
 
-// Two writes, the second continuing where the first ended.
+/// @brief Check two writes, the second continuing where the first ended.
+/// @param fd Descriptor of the empty FILE_A.
+/// @param data DATA_SIZE bytes to write.
 static void check_write(int fd, char *data)
 {
     bool ok = writeu(fd, data, BIG_SIZE) == BIG_SIZE &&
@@ -76,6 +90,8 @@ static void check_write(int fd, char *data)
     report("write", ok);
 }
 
+/// @brief Check that FILE_A, opened afresh, reads back what was written.
+/// @param data The DATA_SIZE bytes check_write() wrote.
 static void check_read_back(char *data)
 {
     char buffer[DATA_SIZE + 1];
@@ -88,7 +104,8 @@ static void check_read_back(char *data)
     report("read back", ok);
 }
 
-// A child's write moves the position its parent sees: they share it.
+/// @brief Check that a child's write moves the position its parent sees:
+///        they share it.
 static void check_fork_shares_position(void)
 {
     char buffer[4];
@@ -111,8 +128,10 @@ static void check_fork_shares_position(void)
     report("fork shares the position", ok);
 }
 
-// Creating a file that is open elsewhere empties it for every descriptor.
-// writer's position is then past the end, where nothing can be written.
+/// @brief Check that creating a file that is open elsewhere empties it for
+///        every descriptor.
+/// @param writer Descriptor whose position is then past the end, where
+///        nothing can be written.
 static void check_create_empties_open_file(int writer)
 {
     char byte = 0;
@@ -128,7 +147,9 @@ static void check_create_empties_open_file(int writer)
     report("create empties an open file", ok);
 }
 
-// An open file cannot be removed; a closed one can, once.
+/// @brief Check that an open file cannot be removed and a closed one can,
+///        once.
+/// @param fd The last open descriptor of FILE_A; it is closed.
 static void check_remove(int fd)
 {
     bool ok = removeu(FILE_A) == -1;
@@ -138,6 +159,8 @@ static void check_remove(int fd)
     report("remove", ok);
 }
 
+/// @brief Check that bad descriptors, pointers and names are refused
+///        without touching the file.
 static void check_bad_requests(void)
 {
     char byte = 0;
@@ -160,7 +183,8 @@ static void check_bad_requests(void)
     report("bad requests", ok);
 }
 
-// With every descriptor in use, create fails before it empties the file.
+/// @brief Check that, with every descriptor in use, create fails before it
+///        empties the file.
 static void check_create_needs_free_fd(void)
 {
     int fds[MAX_FDS];
@@ -180,6 +204,8 @@ static void check_create_needs_free_fd(void)
     report("create needs a free fd", ok);
 }
 
+/// @brief filetest: run every check in order.
+/// @return 0; the results are in the output.
 int main(void)
 {
     char data[DATA_SIZE];

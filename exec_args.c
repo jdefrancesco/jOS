@@ -1,3 +1,6 @@
+/// @file
+/// @brief Program arguments for exec(); the API is documented in
+///        exec_args.h.
 #include "exec_args.h"
 
 #define WORD_SIZE sizeof(uint64_t)
@@ -5,6 +8,10 @@
 // user/start.asm) calls main straight away.
 #define STACK_ALIGN 16
 
+/// @brief Copy size bytes from src to dst.
+/// @param[out] dst Destination; must not overlap src.
+/// @param src Source.
+/// @param size Number of bytes.
 static void copy_bytes(uint8_t *dst, const void *src, uint32_t size)
 {
     const uint8_t *from = src;
@@ -14,6 +21,10 @@ static void copy_bytes(uint8_t *dst, const void *src, uint32_t size)
     }
 }
 
+/// @brief Round value down to a multiple of align.
+/// @param value Value to round.
+/// @param align A power of two.
+/// @return The rounded value.
 static uint64_t align_down(uint64_t value, uint64_t align)
 {
     return value & ~(align - 1);

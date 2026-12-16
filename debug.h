@@ -1,6 +1,9 @@
 #ifndef _DEBUG_H
 #define _DEBUG_H
 
+/// @file
+/// @brief Kernel assertions (debug.c) and terminal colour codes.
+
 #include <stdint.h>
 
 #define ASSERT(e) do {                      \

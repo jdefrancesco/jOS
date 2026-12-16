@@ -1,14 +1,15 @@
 #ifndef _FAT16_H
 #define _FAT16_H
 
-// fat16 - FAT16 on an MBR-partitioned disk, read sector by sector through a
-// caller-supplied function (the ATA driver, or a fake in tests). This header
-// covers mounting and reading; fat16_write.h adds creating, writing and
-// removing files.
-//
-// Shared by the stage 2 loader, the kernel and the host unit tests, so it
-// depends on nothing but <stdint.h>/<stdbool.h>. Every value read from the
-// disk is treated as untrusted and bounds-checked against the disk size.
+/// @file
+/// fat16 - FAT16 on an MBR-partitioned disk, read sector by sector through a
+/// caller-supplied function (the ATA driver, or a fake in tests). This header
+/// covers mounting and reading; fat16_write.h adds creating, writing and
+/// removing files.
+///
+/// Shared by the stage 2 loader, the kernel and the host unit tests, so it
+/// depends on nothing but <stdint.h>/<stdbool.h>. Every value read from the
+/// disk is treated as untrusted and bounds-checked against the disk size.
 
 #include <stdint.h>
 #include <stdbool.h>
@@ -99,31 +100,54 @@ struct fat16_volume_t {
     struct fat16_sector_cache_t data_cache; // directory and partial data sectors
 };
 
-// Mount the first partition of an MBR-partitioned disk.
+/// @brief Mount the first partition of an MBR-partitioned disk.
+/// @param[out] vol The mounted volume.
+/// @param disk Disk to read (and maybe write) the volume through.
+/// @return false if the MBR, the partition or the BPB is invalid, or the
+///         disk fails.
 bool fat16_mount(struct fat16_volume_t *vol, const struct fat16_disk_t *disk);
 
-// Root directory index of the regular file named by path ("ls", "kernel.bin"),
-// matched case-insensitively, or FAT16_NOT_FOUND, or FAT16_IO_ERROR.
+/// @brief Find a regular file in the root directory.
+/// @param vol Mounted volume.
+/// @param path 8.3 name ("ls", "kernel.bin"), matched case-insensitively.
+/// @return The file's root directory index, or FAT16_NOT_FOUND, or
+///         FAT16_IO_ERROR.
 int32_t fat16_find(struct fat16_volume_t *vol, const char *path);
 
-// Copy the root directory entry at index into out. False if index is out of
-// range or the disk fails.
+/// @brief Copy the root directory entry at index into out.
+/// @param vol Mounted volume.
+/// @param index Root directory index.
+/// @param[out] out The entry, whatever it holds.
+/// @return false if index is out of range or the disk fails.
 bool fat16_entry(struct fat16_volume_t *vol, uint32_t index, struct fat16_dir_entry_t *out);
 
-// Index of the first listable entry (file or directory) at or after start,
-// or FAT16_NOT_FOUND when there are no more, or FAT16_IO_ERROR.
+/// @brief Find the next listable entry (file or directory).
+/// @param vol Mounted volume.
+/// @param start Root directory index to start at.
+/// @return Index of the first listable entry at or after start, or
+///         FAT16_NOT_FOUND when there are no more, or FAT16_IO_ERROR.
 int32_t fat16_next_entry(struct fat16_volume_t *vol, uint32_t start);
 
-// True for an in-use regular file entry.
+/// @brief Is entry an in-use regular file?
+/// @param entry Directory entry, or NULL.
+/// @return true for an in-use regular file entry.
 bool fat16_is_file(const struct fat16_dir_entry_t *entry);
 
-// Copy up to size bytes of the file starting at offset into buf.
-// Returns the number of bytes copied (0 at or past end of file), or -1 if
-// the entry's cluster chain is corrupt or the disk fails.
+/// @brief Copy up to size bytes of the file starting at offset into buf.
+/// @param vol Mounted volume.
+/// @param entry Directory entry of a regular file.
+/// @param offset Byte offset in the file to start at.
+/// @param[out] buf Buffer of size bytes.
+/// @param size Most bytes to copy.
+/// @return The number of bytes copied (0 at or past end of file), or -1 if
+///         entry is not a file, its cluster chain is corrupt or the disk
+///         fails.
 int64_t fat16_read(struct fat16_volume_t *vol, const struct fat16_dir_entry_t *entry,
                    uint32_t offset, void *buf, uint32_t size);
 
-// Write the entry's name as "NAME.EXT" (or "NAME") into out.
+/// @brief Write the entry's name as "NAME.EXT" (or "NAME") into out.
+/// @param entry Directory entry.
+/// @param[out] out NUL-terminated name.
 void fat16_format_name(const struct fat16_dir_entry_t *entry, char out[FAT16_PRINT_NAME_LEN]);
 
 #endif

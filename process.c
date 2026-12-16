@@ -1,3 +1,6 @@
+/// @file
+/// @brief Processes: the process table, scheduling, fork, exec, exit and
+///        wait.
 #include <stddef.h>
 
 #include "klib.h"
@@ -29,11 +32,15 @@ static struct process_control_t pc;
 // Next PID to hand out; 0 is the idle process.
 static int next_pid = INIT_PID;
 
+/// @brief Make traps from user mode enter on proc's kernel stack.
+/// @param proc Process about to run.
 static void set_tss(struct process_t *proc)
 {
     tss.rsp0 = proc->stack + KERNEL_STACK_SIZE;
 }
 
+/// @brief Find a free slot in the process table.
+/// @return The first PROC_UNUSED slot, or NULL if the table is full.
 static struct process_t* find_unused_process(void)
 {
     struct process_t *process = NULL;
@@ -48,6 +55,9 @@ static struct process_t* find_unused_process(void)
     return process;
 }
 
+/// @brief Look a process up by PID.
+/// @param pid PID to find.
+/// @return The process, exited ones included, or NULL if there is none.
 static struct process_t *find_process(int pid)
 {
     for (int i = 0; i < NUM_PROC; i++) {
@@ -58,8 +68,12 @@ static struct process_t *find_process(int pid)
     return NULL;
 }
 
-// Record what a process was run as: lower case (FAT names are not case
-// sensitive), truncated to fit.
+/// @brief Record what a process was run as, for ps.
+///
+/// The name is kept in lower case (FAT names are not case sensitive) and
+/// truncated to fit.
+/// @param proc Process to name.
+/// @param name Path it was run as.
 static void set_name(struct process_t *proc, const char *name)
 {
     size_t i;
@@ -71,12 +85,16 @@ static void set_name(struct process_t *proc, const char *name)
     proc->name[i] = '\0';
 }
 
+/// @brief Get the process running now.
+/// @return The current process (the idle process when nothing else runs).
 struct process_t *current_process(void)
 {
     return pc.curr_process;
 }
 
-// A trap frame that enters a fresh program at USER_BASE with an empty stack.
+/// @brief Set up a trap frame that enters a fresh program at USER_BASE with
+///        an empty stack.
+/// @param[out] tf Trap frame to fill.
 static void init_user_frame(struct trap_frame_t *tf)
 {
     memset(tf, 0, sizeof(struct trap_frame_t));
@@ -87,9 +105,13 @@ static void init_user_frame(struct trap_frame_t *tf)
     tf->rflags = USER_RFLAGS;
 }
 
-// Enter a freshly loaded program with its arguments on the stack and
-// argc/argv in rdi/rsi, which user/start.asm passes on to main().
-// stack_top is where the kernel can reach USER_END right now.
+/// @brief Set up entry to a freshly loaded program.
+///
+/// Its arguments go on the stack and argc/argv in rdi/rsi, which
+/// user/start.asm passes on to main().
+/// @param[out] tf Trap frame of the process that will run the program.
+/// @param stack_top Where the kernel can reach USER_END right now.
+/// @param args Arguments for the program.
 static void start_program(struct trap_frame_t *tf, uint8_t *stack_top,
                           const struct exec_args_t *args)
 {
@@ -101,7 +123,8 @@ static void start_program(struct trap_frame_t *tf, uint8_t *stack_top,
     tf->rsi = (int64_t)argv_va;
 }
 
-// Return a process slot and its memory to the free pools.
+/// @brief Return a process slot and its memory to the free pools.
+/// @param proc Process that is no longer running anywhere.
 static void release_process(struct process_t *proc)
 {
     if (proc->page_map != 0) {
@@ -110,8 +133,13 @@ static void release_process(struct process_t *proc)
     memset(proc, 0, sizeof(struct process_t));
 }
 
-// Allocate a process with a kernel stack primed to "return" to user mode
-// through trap_return. The caller still has to give it a page map.
+/// @brief Allocate a process with a kernel stack primed to "return" to user
+///        mode through trap_return.
+///
+/// The caller still has to give it a page map.
+/// @param parent PID that may wait() for it, or NO_PARENT.
+/// @return The new process in state PROC_INIT, or NULL if the table is
+///         full.
 static struct process_t *alloc_new_process(int parent)
 {
     struct process_t *proc = find_unused_process();
@@ -139,7 +167,8 @@ static struct process_t *alloc_new_process(int parent)
     return proc;
 }
 
-// The idle process is kmain itself: it runs whenever nothing else is ready.
+/// @brief Make kmain the idle process (PID 0), which runs whenever nothing
+///        else is ready.
 static void init_idle_process(void)
 {
     struct process_t *idle = find_unused_process();
@@ -160,9 +189,15 @@ enum load_result_t {
     LOAD_NO_MEMORY,
 };
 
-// Build a new page map holding the program at path, with args on its
-// stack, and set tf up to enter it. On success *map is the new page map;
-// on failure nothing has changed. CR3 is left as it was found.
+/// @brief Build a new page map holding the program at path, with args on
+///        its stack, and set tf up to enter it.
+///
+/// On failure nothing has changed. CR3 is left as it was found.
+/// @param path Program file in the root directory.
+/// @param args Arguments for the program.
+/// @param[out] tf Trap frame to set up for entering the program.
+/// @param[out] map The new page map, on success.
+/// @return LOADED, LOAD_BAD_FILE or LOAD_NO_MEMORY.
 static enum load_result_t load_program(const char *path, const struct exec_args_t *args,
                                        struct trap_frame_t *tf, uint64_t *map)
 {
@@ -199,8 +234,10 @@ static enum load_result_t load_program(const char *path, const struct exec_args_
     return LOADED;
 }
 
-// PID 1 is loaded from the boot disk. Boot cannot go on without it, so
-// say why instead of a bare assertion.
+/// @brief Load init (PID 1) from the boot disk and make it ready to run.
+///
+/// Boot cannot go on without it, so a failure says why instead of a bare
+/// assertion.
 static void init_user_process(void)
 {
     struct process_t *proc = alloc_new_process(NO_PARENT);
@@ -230,12 +267,19 @@ static void init_user_process(void)
     append_list_tail(&pc.ready_list, (struct list_t *)proc);
 }
 
+/// @brief Create the idle process (the caller) and load init from disk.
 void init_process(void)
 {
     init_idle_process();
     init_user_process();
 }
 
+/// @brief Switch the CPU from prev to current: kernel stack, page map and
+///        registers.
+///
+/// Returns only when prev is scheduled again.
+/// @param prev Process running now.
+/// @param current Process to run.
 static void switch_process(struct process_t *prev, struct process_t *current)
 {
     set_tss(current);
@@ -245,6 +289,9 @@ static void switch_process(struct process_t *prev, struct process_t *current)
     swap(&prev->context, current->context);
 }
 
+/// @brief Run the next ready process, or the idle process if none is.
+///
+/// The caller has already queued the current process wherever it belongs.
 static void schedule(void)
 {
     struct process_t *prev_proc = pc.curr_process;
@@ -264,6 +311,7 @@ static void schedule(void)
     switch_process(prev_proc, current_proc);
 }
 
+/// @brief Give the CPU to the next ready process, if there is one.
 void yield(void)
 {
     struct process_t *process = pc.curr_process;
@@ -282,6 +330,8 @@ void yield(void)
 }
 
 
+/// @brief Sleep until wake_up() is called for wait.
+/// @param wait Wait channel: a WAIT_* value.
 void sleep(int wait)
 {
     struct process_t *process = pc.curr_process;
@@ -293,6 +343,8 @@ void sleep(int wait)
     schedule();
 }
 
+/// @brief Make every process sleeping on wait ready to run.
+/// @param wait Wait channel: a WAIT_* value.
 void wake_up(int wait)
 {
     struct process_t *process = (struct process_t*)remove_list(&pc.wait_list, wait);
@@ -304,8 +356,11 @@ void wake_up(int wait)
     }
 }
 
-// Free an exited process. Only safe once it has switched away for good,
-// i.e. for any process on the kill list other than the current one.
+/// @brief Free an exited process.
+///
+/// Only safe once it has switched away for good, i.e. for any process on
+/// the kill list other than the current one.
+/// @param zombie Process on the kill list.
 static void reap(struct process_t *zombie)
 {
     struct list_t *node = remove_list(&pc.kill_list, zombie->pid);
@@ -314,7 +369,9 @@ static void reap(struct process_t *zombie)
     release_process(zombie);
 }
 
-// Nobody can wait for the children of an exiting process any more.
+/// @brief Give the children of an exiting process NO_PARENT, since nobody
+///        can wait for them any more.
+/// @param pid PID of the exiting process.
 static void orphan_children(int pid)
 {
     for (int i = 0; i < NUM_PROC; i++) {
@@ -324,7 +381,8 @@ static void orphan_children(int pid)
     }
 }
 
-// Free exited orphans, which have no parent left to wait() for them.
+/// @brief Free exited orphans, which have no parent left to wait() for
+///        them.
 static void reap_orphans(void)
 {
     for (int i = 0; i < NUM_PROC; i++) {
@@ -334,6 +392,12 @@ static void reap_orphans(void)
     }
 }
 
+/// @brief End the current process. Never returns.
+///
+/// Its files are closed and its children orphaned; it stays on the kill
+/// list until its parent waits for it (or, as an orphan, until it is
+/// reaped). init may not exit.
+/// @param status Exit status for the parent's wait().
 void exit(int status)
 {
     struct process_t *process = pc.curr_process;
@@ -357,9 +421,10 @@ void exit(int status)
     schedule();
 }
 
-// Wait for child process pid to exit, store its exit status in *status
-// (unless status is NULL) and free its resources. Returns pid, or -1 if pid
-// is not a child of the caller.
+/// @brief Wait for child process pid to exit and free its resources.
+/// @param pid PID of a child of the caller.
+/// @param[out] status Receives the child's exit status, unless NULL.
+/// @return pid, or -1 if pid is not a child of the caller.
 int wait(int pid, int *status)
 {
     struct process_t *self = pc.curr_process;
@@ -381,8 +446,11 @@ int wait(int pid, int *status)
     }
 }
 
-// Duplicate the current process. The child resumes from the same system
-// call with a return value of 0; the parent gets the child's PID.
+/// @brief Duplicate the current process.
+///
+/// The child gets a copy of the user memory and shares the open files. It
+/// resumes from the same system call with a return value of 0.
+/// @return The child's PID, or -1 if there is no free slot or memory.
 int fork(void)
 {
     struct process_t *parent = pc.curr_process;
@@ -411,12 +479,15 @@ int fork(void)
     return child->pid;
 }
 
-// Replace the current program with the file at path, passing it args (both
-// already copied into kernel memory). The new program gets fresh memory
-// before the old memory is freed, so on any failure (no such file, too
-// big, unreadable, out of memory) exec returns -1 and the caller carries
-// on untouched. On success the process starts over at USER_BASE when the
-// system call returns.
+/// @brief Replace the current program with the file at path.
+///
+/// The new program gets fresh memory before the old memory is freed, so on
+/// any failure (no such file, too big, unreadable, out of memory) the
+/// caller carries on untouched. On success the process starts over at
+/// USER_BASE when the system call returns.
+/// @param path Program file in the root directory, in kernel memory.
+/// @param args Arguments for the program, in kernel memory.
+/// @return 0, or -1 on failure.
 int exec(const char *path, const struct exec_args_t *args)
 {
     struct process_t *process = pc.curr_process;
@@ -433,6 +504,9 @@ int exec(const char *path, const struct exec_args_t *args)
     return 0;
 }
 
+/// @brief Get the letter ps shows for a process state.
+/// @param state A PROC_* value.
+/// @return 'R' running or ready, 'S' sleeping, 'Z' exited, 'I' starting.
 static char state_letter(int state)
 {
     switch (state) {
@@ -448,8 +522,11 @@ static char state_letter(int state)
     }
 }
 
-// Fill out with the first process in the table at or after slot cursor.
-// Returns the cursor for the next call, or 0 when there are no more.
+/// @brief Fill out with the first process in the table at or after slot
+///        cursor.
+/// @param cursor Process table slot to start at (0 to begin).
+/// @param[out] out The process's PID, parent, state and name.
+/// @return The cursor for the next call, or 0 when there are no more.
 int process_info(uint32_t cursor, struct procinfo_t *out)
 {
     for (uint32_t slot = cursor; slot < NUM_PROC; slot++) {

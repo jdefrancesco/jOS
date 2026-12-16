@@ -1,7 +1,8 @@
 #ifndef _ACPI_H
 #define _ACPI_H
 
-// acpi - power the machine off the way its firmware's ACPI tables describe.
+/// @file
+/// acpi - power the machine off the way its firmware's ACPI tables describe.
 
 #include <stdint.h>
 
@@ -28,10 +29,16 @@ enum acpi_result_t {
 // they cannot all be read.
 typedef const void *(*acpi_map_fn)(uint64_t pa, uint64_t size);
 
-// Find how to power off. Fills s5 only when it returns ACPI_OK.
+/// @brief Find how to power off, in the RSDP, RSDT, FADT and DSDT.
+/// @param map Gives access to physical memory (phys_to_virt in the kernel).
+/// @param[out] s5 Filled only when the result is ACPI_OK.
+/// @return ACPI_OK, or the first thing that was missing or invalid.
 enum acpi_result_t acpi_find_s5(acpi_map_fn map, struct acpi_s5_t *s5);
-// Ask the chipset to power off. It may take a moment; if it returns and the
-// machine keeps running, the request was ignored.
+/// @brief Ask the chipset to power off.
+///
+/// It may take a moment; if it returns and the machine keeps running, the
+/// request was ignored.
+/// @param s5 What acpi_find_s5 found.
 void acpi_enter_s5(const struct acpi_s5_t *s5);
 
 #endif

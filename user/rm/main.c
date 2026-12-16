@@ -1,8 +1,13 @@
-// rm - remove each file named on the command line.
+/// @file
+/// rm - remove each file named on the command line.
 #include <stdbool.h>
 
 #include "lib.h"
 
+/// @brief rm FILE...
+/// @param argc Number of arguments.
+/// @param argv The program name, then the files to remove.
+/// @return EXIT_SUCCESS if every file was removed, else EXIT_FAILURE.
 int main(int argc, char *argv[])
 {
     bool ok = true;

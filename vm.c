@@ -1,12 +1,13 @@
-// vm.c - x86-64 page tables and the user address space.
-//
-// Every table is one 4 KiB frame from kalloc. A page map's kernel half
-// (PML4 entries 256-511) is the kernel map's, which init_kvm builds once
-// with 2 MiB pages; every process shares it, so only the user half belongs
-// to a process. User memory is 4 KiB pages inside [USER_BASE, USER_END),
-// all of them user-writable.
-//
-// No locking: the kernel runs on one CPU with interrupts off.
+/// @file
+/// vm.c - x86-64 page tables and the user address space.
+///
+/// Every table is one 4 KiB frame from kalloc. A page map's kernel half
+/// (PML4 entries 256-511) is the kernel map's, which init_kvm builds once
+/// with 2 MiB pages; every process shares it, so only the user half belongs
+/// to a process. User memory is 4 KiB pages inside [USER_BASE, USER_END),
+/// all of them user-writable.
+///
+/// No locking: the kernel runs on one CPU with interrupts off.
 #include <stddef.h>
 
 #include "vm.h"
@@ -25,11 +26,18 @@
 #define USER_PAGE_FLAGS (PTE_P | PTE_W | PTE_U)
 #define USER_ACCESS (PTE_P | PTE_U)
 
+/// @brief Index of the entry for va in a table at level.
+/// @param va Virtual address.
+/// @param level LEVEL_PT up to LEVEL_PML4.
+/// @return The 9 bits of va that select the entry.
 static unsigned int table_index(uint64_t va, int level)
 {
     return (unsigned int)(va >> (PAGE_SHIFT + INDEX_BITS * (level - 1))) & (TABLE_ENTRIES - 1);
 }
 
+/// @brief Copy one 4 KiB page.
+/// @param[out] dst Destination frame.
+/// @param src Source frame.
 static void copy_page(uint64_t *dst, const uint64_t *src)
 {
     for (size_t i = 0; i < WORDS_PER_PAGE; i++) {
@@ -37,7 +45,8 @@ static void copy_page(uint64_t *dst, const uint64_t *src)
     }
 }
 
-// A zeroed frame, or NULL when memory runs out.
+/// @brief Allocate a zeroed frame.
+/// @return The frame, or NULL when memory runs out.
 static uint64_t *alloc_zeroed(void)
 {
     uint64_t *frame = kalloc();
@@ -50,10 +59,16 @@ static uint64_t *alloc_zeroed(void)
     return frame;
 }
 
-// The entry that maps va at level leaf. With create set, missing tables on
-// the way are allocated and linked in with table_flags; otherwise a missing
-// table gives NULL, as does running out of memory. Large pages are never
-// walked into.
+/// @brief Find the entry that maps va at level leaf.
+///
+/// Large pages are never walked into.
+/// @param map Page map to walk.
+/// @param va Virtual address.
+/// @param leaf Level of the entry wanted.
+/// @param create Allocate missing tables on the way instead of failing.
+/// @param table_flags Flags for the entries that link in new tables.
+/// @return The entry, or NULL if a table is missing (without create),
+///         memory runs out, or a large page is in the way.
 static uint64_t *walk(uint64_t map, uint64_t va, int leaf, bool create, uint64_t table_flags)
 {
     uint64_t *table = (uint64_t *)map;
@@ -75,8 +90,13 @@ static uint64_t *walk(uint64_t map, uint64_t va, int leaf, bool create, uint64_t
     return &table[table_index(va, leaf)];
 }
 
-// Point the level-leaf entry for va at pa. Returns false if a table cannot
-// be allocated.
+/// @brief Point the level-leaf entry for va at pa.
+/// @param map Page map to add to.
+/// @param va Virtual address; must not be mapped yet.
+/// @param pa Physical address of the page.
+/// @param leaf LEVEL_PT for a 4 KiB page, LEVEL_PD for a 2 MiB one.
+/// @param flags PTE_* bits for the entry.
+/// @return false if a table cannot be allocated.
 static bool map_one(uint64_t map, uint64_t va, uint64_t pa, int leaf, uint64_t flags)
 {
     // A table is user-accessible if what it leads to is; the leaf decides.
@@ -116,8 +136,11 @@ uint64_t new_vm(uint64_t kernel_map)
     return (uint64_t)map;
 }
 
-// Map zeroed user pages over [va, va + size). Pages mapped before memory
-// runs out stay in map.
+/// @brief Map zeroed user pages over [va, va + size).
+/// @param map Page map to add to.
+/// @param va First address; page aligned.
+/// @param size Bytes to map; a multiple of PAGE_SIZE.
+/// @return false if memory runs out. Pages mapped by then stay in map.
 static bool alloc_user(uint64_t map, uint64_t va, uint64_t size)
 {
     for (uint64_t page = va; page < va + size; page += PAGE_SIZE) {
@@ -164,7 +187,9 @@ bool copy_uvm(uint64_t dst_map, uint64_t src_map)
     return true;
 }
 
-// Free a user table at level and everything it maps.
+/// @brief Free a user table at level and everything it maps.
+/// @param table Table in the user half of a page map.
+/// @param level The table's level.
 static void free_table(uint64_t *table, int level)
 {
     for (int i = 0; i < TABLE_ENTRIES; i++) {

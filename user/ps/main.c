@@ -1,10 +1,13 @@
-// ps - list processes: PID, parent PID, state and name.
-//   S is R (running or ready), S (sleeping), Z (exited, not yet reaped).
+/// @file
+/// ps - list processes: PID, parent PID, state and name.
+///   S is R (running or ready), S (sleeping), Z (exited, not yet reaped).
 #include "lib.h"
 
 #define COLUMN_WIDTH 6
 
-// Characters value takes in decimal.
+/// @brief Count the characters value takes in decimal.
+/// @param value Number to measure.
+/// @return Its width, the '-' of a negative value included.
 static int decimal_width(int value)
 {
     int width = value < 0 ? 2 : 1;
@@ -17,6 +20,8 @@ static int decimal_width(int value)
     return width;
 }
 
+/// @brief Print a PID in a column COLUMN_WIDTH characters wide.
+/// @param value PID to print, or NO_PARENT, printed as '-'.
 static void print_column(int value)
 {
     int width = 1;
@@ -32,6 +37,8 @@ static void print_column(int value)
     }
 }
 
+/// @brief ps: print one line per process.
+/// @return 0.
 int main(void)
 {
     struct procinfo_t info;

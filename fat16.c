@@ -1,9 +1,10 @@
-// fat16.c - mounting and reading FAT16, through vol->disk.read. Writing is
-// in fat16_write.c.
-//
-// The disk is not trusted: mount validates the MBR and BPB against the disk
-// size, and reads validate each cluster chain before following it. Every
-// sector number is checked against the disk before it is read.
+/// @file
+/// fat16.c - mounting and reading FAT16, through vol->disk.read. Writing is
+/// in fat16_write.c.
+///
+/// The disk is not trusted: mount validates the MBR and BPB against the disk
+/// size, and reads validate each cluster chain before following it. Every
+/// sector number is checked against the disk before it is read.
 #include <stddef.h>
 
 #include "fat16_internal.h"
@@ -17,16 +18,25 @@
 #define FAT16_MIN_CLUSTERS 4085
 #define FAT16_MAX_CLUSTERS 65524
 
+/// @brief Read a little-endian 32-bit value.
+/// @param p The value's first byte.
+/// @return The value.
 static uint32_t read_u32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+/// @brief Does a sector end with the 0x55 0xAA boot signature?
+/// @param sector A whole sector (MBR or boot sector).
+/// @return true if the signature is there.
 static bool has_boot_signature(const uint8_t *sector)
 {
     return sector[MBR_SIGNATURE_OFFSET] == 0x55 && sector[MBR_SIGNATURE_OFFSET + 1] == 0xAA;
 }
 
+/// @brief Is v a power of two?
+/// @param v Value to test.
+/// @return true if exactly one bit of v is set.
 static bool is_power_of_two(uint32_t v)
 {
     return v != 0 && (v & (v - 1)) == 0;
@@ -47,7 +57,12 @@ bool fat16_on_disk(const struct fat16_volume_t *vol, uint64_t lba, uint64_t coun
     return lba + count <= vol->disk.sector_count;
 }
 
-// Read count whole sectors straight into buf.
+/// @brief Read count whole sectors straight into buf.
+/// @param vol Volume whose disk is read.
+/// @param lba First sector.
+/// @param count Number of sectors.
+/// @param[out] buf Buffer of count sectors.
+/// @return false if the sectors are off the disk or the read fails.
 static bool read_sectors(struct fat16_volume_t *vol, uint32_t lba, uint32_t count, void *buf)
 {
     return fat16_on_disk(vol, lba, count) && vol->disk.read(lba, count, buf);
@@ -64,6 +79,9 @@ bool fat16_load_sector(struct fat16_volume_t *vol, struct fat16_sector_cache_t *
     return cache->valid;
 }
 
+/// @brief Check the BPB fields that the volume layout is computed from.
+/// @param bpb BIOS parameter block from the partition's boot sector.
+/// @return true if every field is one jOS can use.
 static bool bpb_is_sane(const struct fat16_bpb_t *bpb)
 {
     return bpb->bytes_per_sector == SECTOR_SIZE &&
@@ -76,7 +94,12 @@ static bool bpb_is_sane(const struct fat16_bpb_t *bpb)
            bpb->sectors_per_fat != 0;
 }
 
-// Find partition 0 in the MBR. Its sectors must lie on the disk.
+/// @brief Find partition 0 in the MBR.
+/// @param vol Volume whose disk is read.
+/// @param[out] lba The partition's first sector.
+/// @param[out] sectors The partition's size in sectors.
+/// @return false if the MBR is invalid, the partition is empty or its
+///         sectors do not all lie on the disk.
 static bool find_partition(struct fat16_volume_t *vol, uint32_t *lba, uint32_t *sectors)
 {
     const uint8_t *mbr = vol->data_cache.data;
@@ -89,7 +112,13 @@ static bool find_partition(struct fat16_volume_t *vol, uint32_t *lba, uint32_t *
     return *lba != 0 && *sectors != 0 && fat16_on_disk(vol, *lba, *sectors);
 }
 
-// Lay out the volume described by bpb inside the partition.
+/// @brief Lay out the volume described by bpb inside the partition.
+/// @param[out] vol Gets the FAT, root directory and data area locations.
+/// @param bpb A BPB that passed bpb_is_sane().
+/// @param part_lba The partition's first sector.
+/// @param part_sectors The partition's size in sectors.
+/// @return false if the volume does not fit the partition or does not have
+///         a FAT16 cluster count.
 static bool set_geometry(struct fat16_volume_t *vol, const struct fat16_bpb_t *bpb,
                          uint32_t part_lba, uint32_t part_sectors)
 {
@@ -143,19 +172,30 @@ bool fat16_mount(struct fat16_volume_t *vol, const struct fat16_disk_t *disk)
     return bpb_is_sane(&bpb) && set_geometry(vol, &bpb, part_lba, part_sectors);
 }
 
+/// @brief May c appear in a short name?
+/// @param c Character to test.
+/// @return true for a letter, a digit, '_' or '-'.
 static bool is_name_char(char c)
 {
     return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
            (c >= '0' && c <= '9') || c == '_' || c == '-';
 }
 
+/// @brief Upper-case an ASCII letter.
+/// @param c Character to convert.
+/// @return c in upper case, or c unchanged if it is not a lower-case letter.
 static char to_upper(char c)
 {
     return (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
 }
 
-// Copy up to max name characters from path into out (upper-cased).
-// Returns how many were consumed, or -1 on an invalid character or overflow.
+/// @brief Copy the name characters before the next '.' or the end of path
+///        into out, upper-cased.
+/// @param path Name or extension part of an 8.3 name.
+/// @param[out] out Gets up to max characters.
+/// @param max Most characters the component may have.
+/// @return How many were consumed, or -1 on an invalid character or
+///         overflow.
 static int take_component(const char *path, uint8_t *out, int max)
 {
     int i = 0;
@@ -204,6 +244,10 @@ bool fat16_has_name(const struct fat16_dir_entry_t *entry, const uint8_t name[SH
     return true;
 }
 
+/// @brief Should ls show entry?
+/// @param entry Directory entry.
+/// @return true for an in-use file or directory; false for unused and
+///         deleted entries, long name pieces and the volume label.
 static bool is_listable(const struct fat16_dir_entry_t *entry)
 {
     return entry->name[0] != ENTRY_END_OF_DIR && entry->name[0] != ENTRY_DELETED &&
@@ -227,8 +271,13 @@ bool fat16_entry(struct fat16_volume_t *vol, uint32_t index, struct fat16_dir_en
     return true;
 }
 
-// Visit root directory entries from start until match accepts one. Returns
-// its index, FAT16_NOT_FOUND at the end of the directory, or FAT16_IO_ERROR.
+/// @brief Visit root directory entries from start until match accepts one.
+/// @param vol Mounted volume.
+/// @param start Root directory index to start at.
+/// @param match Predicate called with each entry and wanted.
+/// @param wanted Passed through to match.
+/// @return The accepted entry's index, FAT16_NOT_FOUND at the end of the
+///         directory, or FAT16_IO_ERROR.
 static int32_t scan_root(struct fat16_volume_t *vol, uint32_t start,
                          bool (*match)(const struct fat16_dir_entry_t *, const void *),
                          const void *wanted)
@@ -249,12 +298,19 @@ static int32_t scan_root(struct fat16_volume_t *vol, uint32_t start,
     return FAT16_NOT_FOUND;
 }
 
-// wanted is the on-disk 8.3 name: SHORT_NAME_LEN bytes.
+/// @brief scan_root() predicate: a regular file with the wanted name.
+/// @param entry Directory entry.
+/// @param wanted The on-disk 8.3 name: SHORT_NAME_LEN bytes.
+/// @return true if entry is a regular file called wanted.
 static bool is_file_named(const struct fat16_dir_entry_t *entry, const void *wanted)
 {
     return fat16_is_file(entry) && fat16_has_name(entry, wanted);
 }
 
+/// @brief scan_root() predicate: any entry ls should show.
+/// @param entry Directory entry.
+/// @param unused Ignored.
+/// @return is_listable(entry).
 static bool is_listable_entry(const struct fat16_dir_entry_t *entry, const void *unused)
 {
     (void)unused;
@@ -320,8 +376,15 @@ bool fat16_ends_chain(struct fat16_volume_t *vol, uint32_t cluster)
     return fat16_next_cluster(vol, cluster, &next) && next >= FAT16_END_OF_CHAIN;
 }
 
-// Copy len bytes starting pos bytes into a data cluster. Whole sectors go
-// straight into out; partial ones through the data cache.
+/// @brief Copy len bytes starting pos bytes into a data cluster.
+///
+/// Whole sectors go straight into out; partial ones through the data cache.
+/// @param vol Mounted volume.
+/// @param cluster A data cluster.
+/// @param pos Byte offset in the cluster.
+/// @param[out] out Buffer of len bytes.
+/// @param len Bytes to copy; pos + len is at most the cluster size.
+/// @return false if the disk fails.
 static bool read_from_cluster(struct fat16_volume_t *vol, uint32_t cluster, uint32_t pos,
                               uint8_t *out, uint32_t len)
 {

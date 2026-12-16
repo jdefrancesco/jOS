@@ -1,8 +1,9 @@
-// main.c - C stage of the jOS boot loader.
-//
-// Runs in long mode on the boot page tables (first 1 GiB mapped at both 0
-// and KERN_BASE). Finds KERNEL.BIN on the FAT16 partition of the ATA boot
-// disk and reads it to KERNEL_LOAD_ADDR; entry.asm then jumps to it.
+/// @file
+/// main.c - C stage of the jOS boot loader.
+///
+/// Runs in long mode on the boot page tables (first 1 GiB mapped at both 0
+/// and KERN_BASE). Finds KERNEL.BIN on the FAT16 partition of the ATA boot
+/// disk and reads it to KERNEL_LOAD_ADDR; entry.asm then jumps to it.
 #include <stdint.h>
 
 #include "../../ata.h"
@@ -11,6 +12,7 @@
 #include "../../memory.h"
 #include "../../print.h"
 
+/// @brief Stop the CPU for good, with interrupts off.
 static void halt_forever(void)
 {
     for (;;) {
@@ -18,12 +20,18 @@ static void halt_forever(void)
     }
 }
 
+/// @brief Say why the kernel cannot be loaded and halt. Never returns.
+/// @param reason What went wrong.
 static void fail(const char *reason)
 {
     printk("jOS loader: %s\n", reason);
     halt_forever();
 }
 
+/// @brief Load KERNEL.BIN to KERNEL_LOAD_ADDR; called by entry.asm.
+///
+/// Returns only when the whole kernel is in memory; any failure halts
+/// with a message.
 void loader_main(void)
 {
     struct fat16_disk_t disk = { ata_read, ata_init(), NULL }; // the loader only reads

@@ -1,4 +1,5 @@
-// ls - list the root directory of the boot disk.
+/// @file
+/// ls - list the root directory of the boot disk.
 #include <stdint.h>
 
 #include "lib.h"
@@ -6,6 +7,9 @@
 #define NAME_COLUMN_WIDTH 14
 #define ATTR_DIRECTORY 0x10
 
+/// @brief Print name and pad it with spaces to width characters.
+/// @param name Text to print.
+/// @param width Column width; a longer name is not cut.
 static void print_padded(const char *name, size_t width)
 {
     printf("%s", name);
@@ -14,6 +18,8 @@ static void print_padded(const char *name, size_t width)
     }
 }
 
+/// @brief ls: print each entry's name and size, then a count.
+/// @return 0, or EXIT_FAILURE if the disk cannot be read.
 int main(void)
 {
     struct dirent_t entry;

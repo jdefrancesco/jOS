@@ -1,14 +1,15 @@
-// acpi.c - find how to power off in the firmware's ACPI tables, and do it.
-//
-// The path through the tables (ACPI 1.0, which every BIOS provides):
-//   RSDP  found by its signature in the EBDA or the BIOS area
-//   RSDT  the root table, listing the others by physical address
-//   FADT  signature "FACP": the PM1 control ports and where the DSDT is
-//   DSDT  AML bytecode holding Name (_S5_, Package () { SLP_TYPa, SLP_TYPb })
-// Writing SLP_TYP with SLP_EN to the PM1 control ports then powers off.
-//
-// Everything read comes from the firmware, so every table is checked
-// (signature, length, checksum) and no read goes past what was mapped.
+/// @file
+/// acpi.c - find how to power off in the firmware's ACPI tables, and do it.
+///
+/// The path through the tables (ACPI 1.0, which every BIOS provides):
+///   RSDP  found by its signature in the EBDA or the BIOS area
+///   RSDT  the root table, listing the others by physical address
+///   FADT  signature "FACP": the PM1 control ports and where the DSDT is
+///   DSDT  AML bytecode holding Name (_S5_, Package () { SLP_TYPa, SLP_TYPb })
+/// Writing SLP_TYP with SLP_EN to the PM1 control ports then powers off.
+///
+/// Everything read comes from the firmware, so every table is checked
+/// (signature, length, checksum) and no read goes past what was mapped.
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -60,16 +61,27 @@
 #define SLP_TYP_BITS (SLP_TYP_MAX << SLP_TYP_SHIFT)
 #define SLP_EN (1 << 13)
 
+/// @brief Read a little-endian 16-bit value.
+/// @param p The value's first byte.
+/// @return The value.
 static uint16_t get_u16(const uint8_t *p)
 {
     return (uint16_t)(p[0] | p[1] << 8);
 }
 
+/// @brief Read a little-endian 32-bit value.
+/// @param p The value's first byte.
+/// @return The value.
 static uint32_t get_u32(const uint8_t *p)
 {
     return (uint32_t)get_u16(p) | (uint32_t)get_u16(p + 2) << 16;
 }
 
+/// @brief Do the size bytes at p match bytes?
+/// @param p Memory to compare.
+/// @param bytes Expected bytes, e.g. a signature (no NUL needed).
+/// @param size Number of bytes to compare.
+/// @return true if they all match.
 static bool has_bytes(const uint8_t *p, const char *bytes, size_t size)
 {
     for (size_t i = 0; i < size; i++) {
@@ -80,6 +92,10 @@ static bool has_bytes(const uint8_t *p, const char *bytes, size_t size)
     return true;
 }
 
+/// @brief Check an ACPI checksum.
+/// @param p Start of the checksummed bytes.
+/// @param size Number of bytes.
+/// @return true if the bytes sum to 0 modulo 256.
 static bool sums_to_zero(const uint8_t *p, size_t size)
 {
     uint8_t sum = 0;
@@ -90,6 +106,11 @@ static bool sums_to_zero(const uint8_t *p, size_t size)
     return sum == 0;
 }
 
+/// @brief Search an area of physical memory for the RSDP.
+/// @param map Gives access to physical memory.
+/// @param pa Start of the area, 16-byte aligned.
+/// @param size Size of the area in bytes.
+/// @return The first 16-byte aligned RSDP with a valid checksum, or NULL.
 static const uint8_t *search_rsdp(acpi_map_fn map, uint64_t pa, uint64_t size)
 {
     const uint8_t *area = map(pa, size);
@@ -106,6 +127,10 @@ static const uint8_t *search_rsdp(acpi_map_fn map, uint64_t pa, uint64_t size)
     return NULL;
 }
 
+/// @brief Find the RSDP in the first KiB of the EBDA, then in the BIOS
+///        area.
+/// @param map Gives access to physical memory.
+/// @return The RSDP, or NULL if there is none.
 static const uint8_t *find_rsdp(acpi_map_fn map)
 {
     const uint8_t *bda = map(BDA_EBDA_SEGMENT, sizeof(uint16_t));
@@ -118,8 +143,12 @@ static const uint8_t *find_rsdp(acpi_map_fn map)
     return rsdp != NULL ? rsdp : search_rsdp(map, BIOS_AREA_START, BIOS_AREA_SIZE);
 }
 
-// The table at pa, if it has this signature, a length that holds its
-// header, and bytes that sum to zero; otherwise NULL.
+/// @brief Map the ACPI table at pa and check it.
+/// @param map Gives access to physical memory.
+/// @param pa Physical address of the table.
+/// @param signature Its expected 4-character signature.
+/// @return The table, if it has this signature, a length that holds its
+///         header, and bytes that sum to zero; otherwise NULL.
 static const uint8_t *map_table(acpi_map_fn map, uint64_t pa, const char *signature)
 {
     const uint8_t *header = map(pa, HEADER_SIZE);
@@ -135,11 +164,18 @@ static const uint8_t *map_table(acpi_map_fn map, uint64_t pa, const char *signat
     return table != NULL && sums_to_zero(table, length) ? table : NULL;
 }
 
+/// @brief Get the length of an ACPI table from its header.
+/// @param table A table that map_table() checked.
+/// @return Its length in bytes, header included.
 static uint32_t table_length(const uint8_t *table)
 {
     return get_u32(table + HEADER_LENGTH);
 }
 
+/// @brief Find the FADT among the tables the RSDT lists.
+/// @param map Gives access to physical memory.
+/// @param rsdt A checked RSDT.
+/// @return The first valid table with signature "FACP", or NULL.
 static const uint8_t *find_fadt(acpi_map_fn map, const uint8_t *rsdt)
 {
     uint32_t entries = (table_length(rsdt) - HEADER_SIZE) / RSDT_ENTRY_SIZE;
@@ -154,8 +190,14 @@ static const uint8_t *find_fadt(acpi_map_fn map, const uint8_t *rsdt)
     return NULL;
 }
 
-// Read one SLP_TYP value at *at, an integer no AML compiler writes in more
-// than a byte: Zero, One or BytePrefix and the byte.
+/// @brief Read one SLP_TYP value, an integer no AML compiler writes in more
+///        than a byte: Zero, One or BytePrefix and the byte.
+/// @param aml AML bytecode.
+/// @param size Bytes of aml.
+/// @param[in,out] at Offset of the value; moved past it.
+/// @param[out] type The value.
+/// @return false if there is no such integer at *at or it is too big for
+///         SLP_TYP.
 static bool read_sleep_type(const uint8_t *aml, size_t size, size_t *at, uint8_t *type)
 {
     if (*at >= size) {
@@ -172,7 +214,13 @@ static bool read_sleep_type(const uint8_t *aml, size_t size, size_t *at, uint8_t
     return *type <= SLP_TYP_MAX;
 }
 
-// The package after the name _S5_ ends at at, if it is one jOS can read.
+/// @brief Read the package after the name _S5_, if it is one jOS can read.
+/// @param aml AML bytecode.
+/// @param size Bytes of aml.
+/// @param at Offset just past the name.
+/// @param[out] typa SLP_TYPa, the package's first element.
+/// @param[out] typb SLP_TYPb, its second.
+/// @return false if there is no such package.
 static bool read_s5_package(const uint8_t *aml, size_t size, size_t at, uint8_t *typa, uint8_t *typb)
 {
     if (at >= size || aml[at++] != AML_PACKAGE_OP || at >= size) {
@@ -185,14 +233,24 @@ static bool read_s5_package(const uint8_t *aml, size_t size, size_t at, uint8_t 
     return read_sleep_type(aml, size, &at, typa) && read_sleep_type(aml, size, &at, typb);
 }
 
+/// @brief Is the name at offset at being defined, by NameOp or NameOp '\\'?
+/// @param aml AML bytecode.
+/// @param at Offset of the name.
+/// @return true if NameOp (and maybe a root prefix) comes just before it.
 static bool is_named(const uint8_t *aml, size_t at)
 {
     return (at >= 1 && aml[at - 1] == AML_NAME_OP) ||
            (at >= 2 && aml[at - 1] == AML_ROOT_CHAR && aml[at - 2] == AML_NAME_OP);
 }
 
-// Search the DSDT's AML for Name (_S5_, Package () {...}). The bytes _S5_
-// may also appear where the name is only used, so try each place it does.
+/// @brief Search the DSDT's AML for Name (_S5_, Package () {...}).
+///
+/// The bytes _S5_ may also appear where the name is only used, so each
+/// place they do is tried.
+/// @param dsdt A checked DSDT.
+/// @param[out] typa SLP_TYPa.
+/// @param[out] typb SLP_TYPb.
+/// @return false if no readable _S5_ package is found.
 static bool find_s5_package(const uint8_t *dsdt, uint8_t *typa, uint8_t *typb)
 {
     const uint8_t *aml = dsdt + HEADER_SIZE;
@@ -243,8 +301,12 @@ enum acpi_result_t acpi_find_s5(acpi_map_fn map, struct acpi_s5_t *s5)
     return ACPI_OK;
 }
 
-// Keep the register's other bits (SCI_EN among them), replace SLP_TYP and
-// set SLP_EN.
+/// @brief Request a sleep state through one PM1 control register.
+///
+/// Keeps the register's other bits (SCI_EN among them), replaces SLP_TYP
+/// and sets SLP_EN.
+/// @param port The PM1a or PM1b control port.
+/// @param type SLP_TYP value for that port.
 static void request_sleep(uint16_t port, uint8_t type)
 {
     uint16_t control = (uint16_t)(in_word(port) & ~SLP_TYP_BITS);

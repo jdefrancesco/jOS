@@ -1,13 +1,18 @@
-// cat - copy each file named on the command line to standard output.
+/// @file
+/// cat - copy each file named on the command line to standard output.
 #include <stdbool.h>
 
 #include "lib.h"
 
 #define READ_SIZE 512
 
-// Copy one file to standard output. Returns false if it could not be read
-// or written; errors go to standard error, so they are seen even when the
-// output goes to a file.
+/// @brief Copy one file to standard output.
+///
+/// Errors go to standard error, so they are seen even when the output goes
+/// to a file.
+/// @param prog Name to start error messages with.
+/// @param path File to copy.
+/// @return false if it could not be read or written.
 static bool cat_file(const char *prog, const char *path)
 {
     char buffer[READ_SIZE];
@@ -35,6 +40,10 @@ static bool cat_file(const char *prog, const char *path)
     return true;
 }
 
+/// @brief cat FILE...
+/// @param argc Number of arguments.
+/// @param argv The program name, then the files to copy.
+/// @return 0 if every file was copied, else 1.
 int main(int argc, char *argv[])
 {
     bool ok = true;

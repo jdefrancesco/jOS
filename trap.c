@@ -1,3 +1,5 @@
+/// @file
+/// @brief The IDT, the timer, and the C side of every trap.
 #include "trap.h"
 #include "print.h"
 #include "syscall.h"
@@ -9,7 +11,11 @@ static struct idt_ptr idt_pointer;
 static struct idt_entry vectors[VECTOR_COUNT];
 static uint64_t ticks;
 
-// init_idt_entry initalizes the Interrupt Descriptor Table
+/// @brief Fill in one Interrupt Descriptor Table entry.
+/// @param[out] entry IDT entry to fill.
+/// @param addr Address of the entry stub, in the kernel code segment.
+/// @param attrib Gate type and DPL: 0x8e for an interrupt gate the kernel
+///        alone may use, 0xee for one user mode may call too.
 static void
 init_idt_entry(struct idt_entry *entry, uint64_t addr, uint8_t attrib)
 {
@@ -20,6 +26,8 @@ init_idt_entry(struct idt_entry *entry, uint64_t addr, uint8_t attrib)
     entry->high = (uint32_t) (addr>>32);
 }
 
+/// @brief Install the exception, IRQ and system call stubs and load the
+///        IDT.
 void init_idt(void)
 {
     init_idt_entry(&vectors[0],  (uint64_t) vector0, 0x8e);
@@ -52,18 +60,22 @@ void init_idt(void)
 
 }
 
+/// @brief Get the time since boot.
+/// @return Timer interrupts since boot (100 per second).
 uint64_t get_ticks(void)
 {
     return ticks;
 }
 
+/// @brief Count a timer tick and wake the processes sleeping on the timer.
 static void timer_handler(void)
 {
     ticks++;
     wake_up(WAIT_TIMER);
 }
 
-// An exception in kernel mode is a kernel bug: report it and stop.
+/// @brief Report an exception in kernel mode, a kernel bug, and stop.
+/// @param tf Trap frame of the exception.
 static void kernel_panic(const struct trap_frame_t *tf)
 {
     printk("[PANIC] Kernel trap %d, error %x, RIP %x, CR2 %x\n",
@@ -71,7 +83,12 @@ static void kernel_panic(const struct trap_frame_t *tf)
     while (1) { }
 }
 
-// Handler of interrupts
+/// @brief Handle a trap; called by the entry stubs in trap_asm.asm.
+///
+/// IRQs and system calls are served. An exception in user mode kills the
+/// process (exit status EXIT_FAULT_BASE + vector); one in kernel mode is a
+/// panic. A timer tick ends with a yield().
+/// @param[in,out] tf The registers saved on entry, restored on return.
 __attribute__((used)) void handler(struct trap_frame_t *tf)
 {
     unsigned char isr_value;

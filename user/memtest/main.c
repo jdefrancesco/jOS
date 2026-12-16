@@ -1,7 +1,8 @@
-// memtest - exercises process memory for the end-to-end tests.
-// Each check prints "NAME: ok" or "NAME: bad". Two children are killed by
-// page faults on purpose, so the kernel reports two of them as well.
-// "memtest exit" exits at once; the leak check runs it through exec.
+/// @file
+/// memtest - exercises process memory for the end-to-end tests.
+/// Each check prints "NAME: ok" or "NAME: bad". Two children are killed by
+/// page faults on purpose, so the kernel reports two of them as well.
+/// "memtest exit" exits at once; the leak check runs it through exec.
 #include <stdbool.h>
 
 #include "lib.h"
@@ -26,12 +27,17 @@
 static unsigned char zeroed[BSS_SIZE];
 static int initialized = DATA_VALUE;
 
+/// @brief Print a check's result as "NAME: ok" or "NAME: bad".
+/// @param name Name of the check.
+/// @param ok Whether it passed.
 static void report(const char *name, bool ok)
 {
     printf("%s: %s\n", name, ok ? "ok" : "bad");
 }
 
-// Run fn in a child and return its exit status, or -1.
+/// @brief Run fn in a child and wait for it.
+/// @param fn Function the child runs; the child exits with 0 if it returns.
+/// @return The child's exit status, or -1.
 static int child_status(void (*fn)(void))
 {
     int status = -1;
@@ -47,7 +53,8 @@ static int child_status(void (*fn)(void))
     return status;
 }
 
-// .bss is zero and writable; .data holds its initial value.
+/// @brief Check that .bss is zero and writable and .data holds its initial
+///        value.
 static void check_static_data(void)
 {
     bool zero = true;
@@ -60,6 +67,8 @@ static void check_static_data(void)
     report("data is initialized", initialized == DATA_VALUE);
 }
 
+/// @brief Child of check_fork_copies_memory(): check the parent's values,
+///        overwrite them and exit with CHILD_VALUE if they were right.
 static void change_everything(void)
 {
     bool saw_parent = zeroed[0] == PATTERN && initialized == DATA_VALUE;
@@ -69,7 +78,8 @@ static void change_everything(void)
     exitu(saw_parent ? CHILD_VALUE : 0);
 }
 
-// The child sees the parent's memory, and its changes stay its own.
+/// @brief Check that a child sees the parent's memory, and its changes stay
+///        its own.
 static void check_fork_copies_memory(void)
 {
     int status = child_status(change_everything);
@@ -78,12 +88,15 @@ static void check_fork_copies_memory(void)
            status == CHILD_VALUE && zeroed[0] == PATTERN && initialized == DATA_VALUE);
 }
 
+/// @brief Write to the unmapped page below the stack, which must fault.
 static void touch_guard_page(void)
 {
     *(volatile unsigned char *)GUARD_BYTE = PATTERN;
 }
 
-// Recurse until the stack runs out (depth never gets back to 0).
+/// @brief Recurse until the stack runs out.
+/// @param depth Recursion depth; it never gets back to 0, so the recursion
+///        does not stop.
 static void recurse(int depth)
 {
     volatile unsigned char frame[FRAME_BYTES];
@@ -94,20 +107,25 @@ static void recurse(int depth)
     }
 }
 
+/// @brief Overflow the stack into the guard page, which must fault.
 static void overflow_stack(void)
 {
     recurse(1);
 }
 
+/// @brief Check that touching the guard page, directly or by overflowing
+///        the stack, kills a child with a page fault.
 static void check_guard_page(void)
 {
     report("guard page faults", child_status(touch_guard_page) == PAGE_FAULT_STATUS);
     report("stack overflow faults", child_status(overflow_stack) == PAGE_FAULT_STATUS);
 }
 
-// Buffers in the unmapped gap are refused rather than faulting the kernel,
-// including one that runs from the gap into the stack. A refused wait
-// leaves the child to wait for.
+/// @brief Check that buffers in the unmapped gap are refused rather than
+///        faulting the kernel.
+///
+/// That includes one that runs from the gap into the stack. A refused wait
+/// leaves the child to wait for.
 static void check_system_calls_reject_the_gap(void)
 {
     int status = -1;
@@ -124,8 +142,8 @@ static void check_system_calls_reject_the_gap(void)
     report("system calls reject the gap", ok);
 }
 
-// Fork until the kernel says no (out of memory or out of process slots),
-// then reap every child.
+/// @brief Fork until the kernel says no (out of memory or out of process
+///        slots), then reap every child.
 static void check_fork_fails_cleanly(void)
 {
     int pids[MAX_CHILDREN];
@@ -149,6 +167,7 @@ static void check_fork_fails_cleanly(void)
     report("fork fails cleanly", ok && count > 0 && count < MAX_CHILDREN);
 }
 
+/// @brief Run "memtest exit", which exits at once.
 static void exec_and_exit(void)
 {
     char name[] = "memtest";
@@ -159,6 +178,8 @@ static void exec_and_exit(void)
     exitu(EXIT_FAILURE);
 }
 
+/// @brief Check that exec, a failed exec and exit leave no memory behind.
+/// @param start Free memory when memtest started.
 static void check_exec_and_exit_free_memory(int64_t start)
 {
     char *argv[] = { NULL };
@@ -167,6 +188,10 @@ static void check_exec_and_exit_free_memory(int64_t start)
     report("nothing leaks", ok && start > 0 && freememu() == start);
 }
 
+/// @brief memtest [exit]: run every check, or with "exit" just exit.
+/// @param argc Number of arguments.
+/// @param argv The program name, then optionally EXIT_ARG.
+/// @return 0; the results are in the output.
 int main(int argc, char *argv[])
 {
     int64_t start = freememu();

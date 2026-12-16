@@ -1,12 +1,14 @@
 #ifndef _FILE_H
 #define _FILE_H
 
-// file - file descriptors over the FAT16 boot disk (via ATA) and the console.
-//
-// Each process has MAX_FDS descriptor slots pointing at shared open-file
-// descriptions (struct file_t), which hold the position. fork() shares them
-// between parent and child, as on UNIX. init starts with the console on
-// descriptors 0, 1 and 2, and every process inherits them from it.
+/// @file
+/// file - file descriptors over the FAT16 boot disk (via ATA) and the console.
+///
+/// Each process has MAX_FDS descriptor slots pointing at shared open-file
+/// descriptions (struct file_t), which hold the position. fork() shares them
+/// between parent and child, as on UNIX. init starts with the console on
+/// descriptors 0, 1 and 2, and every process inherits them from it.
+/// The functions are documented in file.c.
 
 #include <stdint.h>
 

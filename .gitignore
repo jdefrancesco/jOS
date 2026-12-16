@@ -11,6 +11,7 @@ tags
 *.o
 jOS.code-workspace
 kernel.bin
+.serena
 kernel
 build/
 # Text files in rootfs/ go on the disk image, so keep them despite *.txt.

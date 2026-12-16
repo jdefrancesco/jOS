@@ -1,4 +1,6 @@
-// string.c - minimal string helpers for user programs.
+/// @file
+/// string.c - minimal string helpers for user programs. The functions are
+/// documented in lib.h.
 #include "lib.h"
 
 size_t strlen(const char *s)

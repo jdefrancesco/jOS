@@ -1,6 +1,10 @@
 #ifndef _PROCESS_H_
 #define _PROCESS_H_
 
+/// @file
+/// @brief Processes and the scheduler. The C functions are documented in
+///        process.c.
+
 #include "trap.h"
 #include "klib.h"
 #include "file.h"
@@ -95,6 +99,13 @@ struct procinfo_t {
 void init_process(void);
 struct process_t *current_process(void);
 void yield(void);
+/// @brief Switch kernel stacks (trap_asm.asm).
+///
+/// Pushes the callee-saved registers, saves rsp in *prev, loads next as
+/// rsp and pops the registers saved there. Returns on the new stack; the
+/// old one resumes when something swaps back to it.
+/// @param[out] prev Where to save the current context.
+/// @param next Context to resume, saved by an earlier swap.
 void swap(uint64_t *prev, uint64_t next);
 void sleep(int wait);
 void wake_up(int wait);

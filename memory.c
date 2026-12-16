@@ -1,9 +1,10 @@
-// memory.c - the physical frame allocator and the kernel's address space.
-//
-// init_memory puts every 4 KiB frame of usable RAM above the kernel and
-// below 1 GiB on a free list. init_kvm then maps all of that RAM at
-// KERN_BASE with 2 MiB pages. That kernel map is built once: every process's
-// page map shares it (see vm.c).
+/// @file
+/// memory.c - the physical frame allocator and the kernel's address space.
+///
+/// init_memory puts every 4 KiB frame of usable RAM above the kernel and
+/// below 1 GiB on a free list. init_kvm then maps all of that RAM at
+/// KERN_BASE with 2 MiB pages. That kernel map is built once: every process's
+/// page map shares it (see vm.c).
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -30,8 +31,8 @@ static uint64_t kernel_map;
 
 extern char end;
 
-// Read the memory map the loader got from the BIOS and free every frame
-// the kernel may use.
+/// @brief Read the memory map the loader got from the BIOS and free every
+///        frame the kernel may use.
 void init_memory(void)
 {
     const struct boot_info_t *info = (const struct boot_info_t *)P2V(BOOT_INFO_ADDR);
@@ -81,7 +82,9 @@ uint64_t get_free_mem(void)
     return free_frames * PAGE_SIZE;
 }
 
-// Free the whole frames of a usable region that lie below MAX_ADDR.
+/// @brief Free the whole frames of a usable region that lie below MAX_ADDR.
+/// @param v Kernel virtual address where the region starts.
+/// @param e Kernel virtual address where it ends.
 static void free_region(uint64_t v, uint64_t e)
 {
     uint64_t limit = e < MAX_ADDR ? e : MAX_ADDR;
@@ -94,7 +97,9 @@ static void free_region(uint64_t v, uint64_t e)
     }
 }
 
-// Put a frame back on the free list.
+/// @brief Put a frame back on the free list.
+/// @param v Kernel virtual address of a page-aligned frame above the kernel
+///        and below MAX_ADDR.
 void kfree(uint64_t v)
 {
     ASSERT((v % PAGE_SIZE) == 0);
@@ -107,8 +112,8 @@ void kfree(uint64_t v)
     free_frames++;
 }
 
-// Take a frame off the free list: its kernel virtual address, or NULL when
-// memory runs out. The frame is not zeroed.
+/// @brief Take a frame off the free list. The frame is not zeroed.
+/// @return Its kernel virtual address, or NULL when memory runs out.
 void *kalloc(void)
 {
     struct page_t *page_addr = free_memory.next;
@@ -123,6 +128,8 @@ void *kalloc(void)
     return page_addr;
 }
 
+/// @brief Make map the active page map.
+/// @param map Kernel virtual address of a PML4.
 void switch_vm(uint64_t map)
 {
     // CR3 Needs physical address.
@@ -134,20 +141,24 @@ uint64_t setup_kvm(void)
     return new_vm(kernel_map);
 }
 
+/// @brief Stop boot: there is not enough memory for the kernel map.
 static void __attribute__((noreturn)) fail_kernel_map(void)
 {
     printk("[FATAL] Not enough memory for the kernel page tables\n");
     ASSERT(0);
 }
 
-// Bytes of physical memory the kernel map covers, from address 0.
+/// @brief Get the size of the kernel map.
+/// @return Bytes of physical memory the kernel map covers, from address 0.
 static uint64_t kernel_map_size(void)
 {
     return LARGE_PAGE_UP(V2P(memory_end));
 }
 
-// Replace the boot page tables: map RAM from physical 0 up to the last free
-// frame (rounded up to 2 MiB) at KERN_BASE, and nothing at low addresses.
+/// @brief Replace the boot page tables with the kernel map.
+///
+/// It maps RAM from physical 0 up to the last free frame (rounded up to
+/// 2 MiB) at KERN_BASE, and nothing at low addresses.
 void init_kvm(void)
 {
     uint64_t size = kernel_map_size();

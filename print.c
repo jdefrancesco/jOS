@@ -1,9 +1,10 @@
 
-// print.c is part of the jOS kernel project.
-//
-// This file implements basic string formatting and conversion tasks.
-// The code is a bit sloppy, I will make it more elegant as I progress.
-//
+/// @file
+/// print.c is part of the jOS kernel project.
+///
+/// This file implements basic string formatting and conversion tasks.
+/// The code is a bit sloppy, I will make it more elegant as I progress.
+///
 #include <stdint.h>
 #include <stddef.h>
 #include <stdarg.h>
@@ -29,7 +30,11 @@ static struct screen_buffer screen_buffer = {(char *)P2V(0xb8000), 0, 0};
 
 
 
-// Unsigned decimal to string formatting function.
+/// @brief Unsigned decimal to string formatting function.
+/// @param[out] buffer Output buffer; not NUL-terminated.
+/// @param pos Index in buffer where the digits go.
+/// @param digits Value to format.
+/// @return Number of characters written.
 static size_t udec_to_string(char *buffer, size_t pos, uint64_t digits)
 {
     char digits_map[] = DEC_DIGITS;
@@ -50,6 +55,11 @@ static size_t udec_to_string(char *buffer, size_t pos, uint64_t digits)
 }
 
 
+/// @brief Signed decimal to string formatting function.
+/// @param[out] buffer Output buffer; not NUL-terminated.
+/// @param pos Index in buffer where the number goes.
+/// @param digits Value to format, with a '-' if negative.
+/// @return Number of characters written.
 static size_t dec_to_string(char *buffer, size_t pos, int64_t digits)
 {
 size_t sz = 0;
@@ -65,8 +75,11 @@ size_t sz = 0;
 }
 
 
-/// read_string will read a string into a buffer and return number
-//  of characters read into buffer.
+/// @brief Copy a string into a buffer, without its NUL.
+/// @param[out] buffer Output buffer.
+/// @param pos Index in buffer where the string goes.
+/// @param str NUL-terminated string.
+/// @return Number of characters read into buffer.
 static size_t read_string(char *buffer, size_t pos, const char *str)
 {
     size_t i = 0;
@@ -77,7 +90,11 @@ static size_t read_string(char *buffer, size_t pos, const char *str)
     return i;
 }
 
-// Dump string from hex.
+/// @brief Format a value as upper-case hex digits followed by 'h'.
+/// @param[out] buffer Output buffer; not NUL-terminated.
+/// @param pos Index in buffer where the digits go.
+/// @param digits Value to format.
+/// @return Number of characters written, the 'h' included.
 static int hex_to_string(char *buffer, size_t pos, uint64_t digits)
 {
     char digits_buffer[DIGITS_BUFF_SIZE];
@@ -100,15 +117,22 @@ static int hex_to_string(char *buffer, size_t pos, uint64_t digits)
 
 }
 
+/// @brief Blank every character cell of the screen.
+/// @param sb The screen; its cursor is not moved.
 static void clear_screen(struct screen_buffer *sb)
 {
     memset(sb->buff, 0, LINE_SIZE * SCREEN_ROWS);
 }
 
-// write_to_screen prints data to output. Crude page scrolling
-// is also implemented; we can improve it in the future if
-// need be. '\n' starts a new line, '\b' erases the last character and
-// a form feed clears the screen.
+/// @brief Print data to the VGA text screen, and mirror it to the debug
+///        console port.
+///
+/// Crude page scrolling is also implemented; we can improve it in the
+/// future if need be. A newline starts a new line, a backspace erases the
+/// last character and a form feed clears the screen.
+/// @param buffer Characters to print; not NUL-terminated.
+/// @param size Number of characters.
+/// @param color VGA attribute byte for the characters.
 void write_screen(const char *buffer, size_t size, char color)
 {
     struct screen_buffer *sb = &screen_buffer;
@@ -163,7 +187,13 @@ void write_screen(const char *buffer, size_t size, char color)
     sb->row = row;
 }
 
-// Kernels printk function. Will add more format specifiers as we move along.
+/// @brief Kernel's printk function, printing in white.
+///
+/// Supports `%x` (hex), `%u`, `%d` and `%s`; integer arguments are read as
+/// 64-bit. Will add more format specifiers as we move along.
+/// @param format Format string.
+/// @param ... One argument per conversion.
+/// @return Number of characters printed.
 int printk(const char *format, ...)
 {
 

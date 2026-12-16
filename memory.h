@@ -1,6 +1,10 @@
 #ifndef _MEMORY_H
 #define _MEMORY_H
 
+/// @file
+/// @brief Physical memory layout, the frame allocator and the kernel's
+///        address space (memory.c).
+
 #include <stdint.h>
 #include <stdbool.h>
 
@@ -60,19 +64,33 @@ struct page_t {
 void init_memory(void);
 void *kalloc(void);
 void kfree(uint64_t v);
-// Usable RAM in MiB, and free memory in bytes.
+/// @brief Get the amount of usable RAM.
+/// @return Usable RAM in MiB, from the E820 map.
 uint64_t get_total_mem(void);
+/// @brief Get the amount of free memory.
+/// @return Bytes of free frames the kernel can still hand out.
 uint64_t get_free_mem(void);
 
 void init_kvm(void);
-// The kernel's address for size bytes of physical memory at pa, or NULL if
-// the kernel map does not cover them all (it maps RAM up to the last free
-// frame, rounded up to 2 MiB, and so the BIOS areas below 1 MiB too).
+/// @brief Get the kernel's address for physical memory.
+///
+/// The kernel map covers RAM up to the last free frame, rounded up to
+/// 2 MiB, and so the BIOS areas below 1 MiB too. Matches acpi_map_fn.
+/// @param pa Physical address.
+/// @param size Bytes that must all be mapped.
+/// @return The kernel's address for size bytes of physical memory at pa,
+///         or NULL if the kernel map does not cover them all.
 const void *phys_to_virt(uint64_t pa, uint64_t size);
-// A new page map holding only the kernel's half, or 0 if out of memory.
+/// @brief Make a page map for a new process.
+/// @return A new page map holding only the kernel's half, or 0 if out of
+///         memory.
 uint64_t setup_kvm(void);
 void switch_vm(uint64_t map);
+/// @brief Load CR3 (trap_asm.asm), switching address spaces.
+/// @param map Physical address of a PML4.
 void load_cr3(uint64_t map);
+/// @brief Read CR3 (trap_asm.asm).
+/// @return Physical address of the PML4 in use.
 uint64_t read_cr3(void);
 
 #endif

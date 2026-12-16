@@ -1,3 +1,5 @@
+/// @file
+/// @brief The kernel's C entry point.
 #include <stdint.h>
 
 #include "trap.h"
@@ -14,6 +16,11 @@
 extern char bss_start;
 extern char bss_end;
 
+/// @brief Bring the kernel up; called by kernel.asm in long mode.
+///
+/// Clears .bss, then sets up interrupts, memory, system calls, the file
+/// system and the first processes. On return the caller becomes the idle
+/// process.
 void kmain(void)
 {
     memset(&bss_start, 0, (int)((uint64_t)&bss_end - (uint64_t)&bss_start));

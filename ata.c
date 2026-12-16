@@ -1,4 +1,5 @@
-// ata.c - polled PIO driver for the primary ATA master (LBA28).
+/// @file
+/// ata.c - polled PIO driver for the primary ATA master (LBA28).
 #include "ata.h"
 #include "io.h"
 #include "print.h"
@@ -41,7 +42,8 @@
 
 static uint32_t disk_sectors;
 
-// Wait by reading the alternate status, which has no side effects.
+/// @brief Wait by reading the alternate status, which has no side effects.
+/// @param reads Number of reads, each taking at least ~100 ns.
 static void delay_reads(uint32_t reads)
 {
     for (uint32_t i = 0; i < reads; i++) {
@@ -49,15 +51,18 @@ static void delay_reads(uint32_t reads)
     }
 }
 
-// The drive needs 400 ns before the status register means anything.
+/// @brief Wait the 400 ns the drive needs before the status register means
+///        anything.
 static void settle(void)
 {
     delay_reads(SETTLE_READS);
 }
 
-// Wait for the drive to finish (BSY clear) and, with want_data, to have a
-// sector ready. False on an error, a drive fault or a timeout. The last
-// status read is left in *status.
+/// @brief Wait for the drive to finish (BSY clear) and, with want_data, to
+///        have a sector ready.
+/// @param want_data Also wait for DRQ.
+/// @param[out] status The last status read.
+/// @return false on an error, a drive fault or a timeout.
 static bool wait_drive(bool want_data, uint8_t *status)
 {
     for (uint32_t i = 0; i < POLL_LIMIT; i++) {
@@ -75,8 +80,11 @@ static bool wait_drive(bool want_data, uint8_t *status)
     return false;
 }
 
-// Software reset: aborts whatever the drive was doing, which a failed or
-// timed-out command can leave half done (busy, or holding unread data).
+/// @brief Software reset of the drives on the bus.
+///
+/// Aborts whatever the drive was doing, which a failed or timed-out command
+/// can leave half done (busy, or holding unread data).
+/// @return false, after printing why, if the drive does not recover.
 static bool reset_drive(void)
 {
     uint8_t status;
@@ -92,8 +100,11 @@ static bool reset_drive(void)
     return true;
 }
 
-// A command may only be written to an idle drive: not busy, no error and
-// no data waiting. Anything else is left over from a failure; reset it.
+/// @brief Make sure the drive is idle before a command is written to it.
+///
+/// Idle means not busy, no error and no data waiting. Anything else is left
+/// over from a failure, so the drive is reset.
+/// @return false if the drive is not idle even after a reset.
 static bool ready_for_command(void)
 {
     uint8_t status;
@@ -105,6 +116,10 @@ static bool ready_for_command(void)
     return reset_drive();
 }
 
+/// @brief Select the master in LBA mode and load the address and sector
+///        count registers.
+/// @param lba First sector of the command.
+/// @param count Sector count register value (0 means 256).
 static void select_lba(uint32_t lba, uint8_t count)
 {
     out_byte(ATA_DRIVE, (uint8_t)(DRIVE_MASTER_LBA | ((lba >> 24) & 0x0F)));
@@ -152,7 +167,12 @@ uint32_t ata_init(void)
     return disk_sectors;
 }
 
-// True if the whole range is on the disk; otherwise says so and is false.
+/// @brief Check that a transfer lies on the disk.
+/// @param what "read" or "write", for the message.
+/// @param lba First sector.
+/// @param count Number of sectors.
+/// @return true if the whole range is on the disk; otherwise says so and is
+///         false.
 static bool on_disk(const char *what, uint32_t lba, uint32_t count)
 {
     if (lba < disk_sectors && count <= disk_sectors - lba) {
@@ -163,8 +183,12 @@ static bool on_disk(const char *what, uint32_t lba, uint32_t count)
     return false;
 }
 
-// Report a failed command with the drive's registers, then reset the drive so
-// the next command starts clean. Always false.
+/// @brief Report a failed command with the drive's registers, then reset the
+///        drive so the next command starts clean.
+/// @param what What failed, for the message.
+/// @param lba Sector the command was at.
+/// @param status The last status read.
+/// @return false, always.
 static bool command_failed(const char *what, uint32_t lba, uint8_t status)
 {
     printk("[ata] %s at LBA %u failed: status %x, error %x\n", what, (uint64_t)lba,
@@ -173,7 +197,10 @@ static bool command_failed(const char *what, uint32_t lba, uint8_t status)
     return false;
 }
 
-// Wait until the drive is ready to transfer the sector at lba.
+/// @brief Wait until the drive is ready to transfer the sector at lba.
+/// @param what "read" or "write", for the message.
+/// @param lba The sector.
+/// @return false, after reporting the failure, if it does not get ready.
 static bool sector_ready(const char *what, uint32_t lba)
 {
     uint8_t status;
@@ -185,8 +212,12 @@ static bool sector_ready(const char *what, uint32_t lba)
     return true;
 }
 
-// Wait until the drive has finished with lba: stored a written sector, or
-// completed a command that moves no data.
+/// @brief Wait until the drive has finished with lba: stored a written
+///        sector, or completed a command that moves no data.
+/// @param what What is being waited for, for the message.
+/// @param lba The sector.
+/// @return false, after reporting the failure, if the drive does not finish
+///         cleanly.
 static bool sector_done(const char *what, uint32_t lba)
 {
     uint8_t status;
@@ -198,12 +229,19 @@ static bool sector_done(const char *what, uint32_t lba)
     return true;
 }
 
+/// @brief How many of count sectors one command can move.
+/// @param count Sectors left to transfer.
+/// @return count, capped at MAX_SECTORS_PER_COMMAND.
 static uint32_t batch_size(uint32_t count)
 {
     return count < MAX_SECTORS_PER_COMMAND ? count : MAX_SECTORS_PER_COMMAND;
 }
 
-// Send command (READ or WRITE SECTORS) for batch sectors from lba.
+/// @brief Send command for batch sectors from lba.
+/// @param command CMD_READ_SECTORS or CMD_WRITE_SECTORS.
+/// @param lba First sector.
+/// @param batch Number of sectors, at most MAX_SECTORS_PER_COMMAND.
+/// @return false if the drive is not ready for a command.
 static bool start_transfer(uint8_t command, uint32_t lba, uint32_t batch)
 {
     if (!ready_for_command()) {
@@ -214,8 +252,10 @@ static bool start_transfer(uint8_t command, uint32_t lba, uint32_t batch)
     return true;
 }
 
-// Have the drive move its write cache onto the medium. lba is only for the
-// message: the first sector of the write being flushed.
+/// @brief Have the drive move its write cache onto the medium.
+/// @param lba Only for the message: the first sector of the write being
+///        flushed.
+/// @return false if the flush fails.
 static bool flush_cache(uint32_t lba)
 {
     if (!ready_for_command()) {

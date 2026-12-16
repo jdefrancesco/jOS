@@ -1,13 +1,14 @@
-// proctest - exercises the process life cycle for the end-to-end tests.
-//  1. exec rejects argument lists the kernel cannot accept, and we keep
-//     running (a wrongly accepted one would replace us with echo).
-//  2. A child's exit status reaches its parent (the child exits with its
-//     own getpid(), checking that too), and a bad status pointer fails
-//     without losing the child.
-//  3. Waiting on a process that is not our child fails instead of hanging.
-//  4. A child that outlives its parent is still reaped when it exits.
-// "proctest fault" instead reports the exit status of a child killed by a
-// page fault.
+/// @file
+/// proctest - exercises the process life cycle for the end-to-end tests.
+///  1. exec rejects argument lists the kernel cannot accept, and we keep
+///     running (a wrongly accepted one would replace us with echo).
+///  2. A child's exit status reaches its parent (the child exits with its
+///     own getpid(), checking that too), and a bad status pointer fails
+///     without losing the child.
+///  3. Waiting on a process that is not our child fails instead of hanging.
+///  4. A child that outlives its parent is still reaped when it exits.
+/// "proctest fault" instead reports the exit status of a child killed by a
+/// page fault.
 #include "lib.h"
 
 #define INIT_PID 1
@@ -17,6 +18,8 @@
 #define LONG_ARG_LEN (MAX_ARG_BYTES / 2)
 #define FAULT_ARG "fault"
 
+/// @brief Print what execu() returns for too many arguments, too long
+///        arguments, a bad argv and a bad argument (-1 each time).
 static void check_exec_rejects_bad_args(void)
 {
     char name[] = TARGET;
@@ -38,6 +41,8 @@ static void check_exec_rejects_bad_args(void)
     printf("exec bad arg: %d\n", (int64_t)execu(TARGET, bad_arg));
 }
 
+/// @brief Check that a child's exit status reaches its parent, and that a
+///        bad status pointer fails without losing the child.
 static void check_exit_status(void)
 {
     int status = -1;
@@ -58,6 +63,7 @@ static void check_exit_status(void)
     printf("wait bad status: %s\n", ok ? "ok" : "bad");
 }
 
+/// @brief Print the exit status of a child killed by a page fault.
 static void report_fault_status(void)
 {
     int status = -1;
@@ -71,6 +77,11 @@ static void report_fault_status(void)
     printf("fault status: %d\n", (int64_t)status);
 }
 
+/// @brief proctest [fault]: run the checks, or with "fault" report a page
+///        fault's exit status.
+/// @param argc Number of arguments.
+/// @param argv The program name, then optionally FAULT_ARG.
+/// @return 0; the results are in the output.
 int main(int argc, char *argv[])
 {
     int pid;

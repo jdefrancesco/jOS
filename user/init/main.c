@@ -1,9 +1,12 @@
-// init - PID 1. Starts the shell and starts a new one whenever it exits.
+/// @file
+/// init - PID 1. Starts the shell and starts a new one whenever it exits.
 #include "lib.h"
 
 #define SHELL_PATH "sh"
 #define RETRY_TICKS 100
 
+/// @brief init: run the shell, again and again. Never returns.
+/// @return Never returns; the kernel stops if init exits.
 int main(void)
 {
     char shell[] = SHELL_PATH;

@@ -1,3 +1,6 @@
+/// @file
+/// @brief PS/2 keyboard: scan code set 1 to characters, buffered for
+///        keyboard reads.
 #include "keyboard.h"
 #include "klib.h"
 #include "print.h"
@@ -42,6 +45,9 @@ static struct keyboard_buffer_t key_buffer = { {0}, 0, 0, 500};
 static unsigned int flag;
 
 // These functions implement a ring buffer...
+/// @brief Add a character to the key buffer, dropping it if the buffer is
+///        full.
+/// @param ch Character to add.
 static void write_key_buffer(char ch)
 {
     int front = key_buffer.front;
@@ -55,6 +61,9 @@ static void write_key_buffer(char ch)
     key_buffer.end = end % size;
 }
 
+/// @brief Take the next character from the key buffer, sleeping until
+///        there is one.
+/// @return The character.
 char read_key_buffer(void)
 {
     char ch;
@@ -69,8 +78,13 @@ char read_key_buffer(void)
     return ch;
 }
 
-// Obtain value from keyboard with inb interface.
-static char keyboard_read(void) 
+/// @brief Obtain value from keyboard with inb interface.
+///
+/// Reads a scan code from port 0x60 and turns it into a character, keeping
+/// track of shift and caps lock.
+/// @return The character, or 0 for a key release, a modifier, an E0
+///         sequence or an unmapped key.
+static char keyboard_read(void)
 {
     unsigned char scan_code;
     char ch; 
@@ -115,7 +129,9 @@ static char keyboard_read(void)
     return ch;
 }
 
-void keyboard_handler(void) 
+/// @brief Handle IRQ 1: buffer the key pressed and wake the processes
+///        waiting for the keyboard.
+void keyboard_handler(void)
 {
     char ch = keyboard_read();
     if (ch > 0) {

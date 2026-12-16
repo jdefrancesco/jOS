@@ -1,4 +1,5 @@
-// sh - the jOS shell. Runs programs from the root of the boot disk.
+/// @file
+/// sh - the jOS shell. Runs programs from the root of the boot disk.
 #include <stdint.h>
 #include <stddef.h>
 #include <stdbool.h>
@@ -19,6 +20,7 @@
 
 static const char * const kShellPrompt = "[jsh ]$ ";
 
+/// @brief The help built-in: describe what the shell can do.
 static void cmd_help(void)
 {
     printf("Built-ins: help, exit. Anything else runs the program of that\n");
@@ -29,7 +31,10 @@ static void cmd_help(void)
     printf("it. 'rm a.txt' removes it.\n");
 }
 
-// Read one line with echo and backspace editing. Always NUL-terminated.
+/// @brief Read one line with echo and backspace editing.
+/// @param[out] buffer Room for max + 1 bytes; always NUL-terminated.
+/// @param max Most characters kept; further ones are ignored.
+/// @return Length of the line, without the newline.
 static size_t read_line(char *buffer, size_t max)
 {
     char ch[2] = { 0 };
@@ -58,9 +63,10 @@ static size_t read_line(char *buffer, size_t max)
     return len;
 }
 
-// Split line into space-separated words in place, filling argv (which holds
-// MAX_ARGS + 1 entries) and ending it with NULL. Returns the word count, or
-// -1 if there are more than MAX_ARGS words.
+/// @brief Split line into space-separated words in place.
+/// @param[in,out] line The line; spaces after words become NULs.
+/// @param[out] argv Holds MAX_ARGS + 1 entries; gets the words and a NULL.
+/// @return The word count, or -1 if there are more than MAX_ARGS words.
 static int split_args(char *line, char *argv[])
 {
     int argc = 0;
@@ -87,7 +93,9 @@ static int split_args(char *line, char *argv[])
     return argc;
 }
 
-// Write value in decimal to text, which holds INT_TEXT_LEN bytes.
+/// @brief Write value in decimal to text.
+/// @param value Number to format; INT_MIN works too.
+/// @param[out] text Holds INT_TEXT_LEN bytes; gets a NUL-terminated string.
 static void format_int(int value, char *text)
 {
     char digits[INT_TEXT_LEN];
@@ -109,7 +117,9 @@ static void format_int(int value, char *text)
     *text = '\0';
 }
 
-// Replace every "$?" argument with status_text.
+/// @brief Replace every "$?" argument with status_text.
+/// @param[in,out] argv NULL-terminated argument list.
+/// @param status_text The last command's exit status in decimal.
 static void expand_status(char *argv[], char *status_text)
 {
     for (int i = 0; argv[i] != NULL; i++) {
@@ -119,8 +129,10 @@ static void expand_status(char *argv[], char *status_text)
     }
 }
 
-// Take "> FILE" or ">FILE" out of argv, setting *path to FILE, or to NULL
-// if there is none. Returns false, after saying why, if it is malformed.
+/// @brief Take "> FILE" or ">FILE" out of argv.
+/// @param[in,out] argv NULL-terminated argument list.
+/// @param[out] path FILE, or NULL if there is no redirect.
+/// @return false, after saying why, if it is malformed.
 static bool take_redirect(char *argv[], char **path)
 {
     int kept = 0;
@@ -148,7 +160,9 @@ static bool take_redirect(char *argv[], char **path)
     return true;
 }
 
-// "> FILE" with no command: create FILE, or empty it.
+/// @brief "> FILE" with no command: create FILE, or empty it.
+/// @param path FILE.
+/// @return 0, or STATUS_ERROR if it cannot be created.
 static int empty_file(const char *path)
 {
     int fd = createu(path);
@@ -161,8 +175,12 @@ static int empty_file(const char *path)
     return 0;
 }
 
-// In the child, before exec: make path its standard output. With that
-// descriptor closed, createu() hands it out, as the lowest one free.
+/// @brief In the child, before exec: make path its standard output.
+///
+/// With that descriptor closed, createu() hands it out, as the lowest one
+/// free.
+/// @param path File to create or empty.
+/// @return false, after saying why, if path cannot be created.
 static bool redirect_output(const char *path)
 {
     closeu(STDOUT_FILENO);
@@ -173,8 +191,11 @@ static bool redirect_output(const char *path)
     return true;
 }
 
-// Run argv[0] from the disk, with its output in the file at path unless that
-// is NULL, and return its exit status.
+/// @brief Run argv[0] from the disk and wait for it.
+/// @param argv The program and its arguments, NULL-terminated.
+/// @param path File for its output, or NULL for the console.
+/// @return Its exit status, or STATUS_NOT_FOUND, STATUS_CANNOT_EXECUTE or
+///         STATUS_ERROR if it could not be run.
 static int run_program(char *argv[], const char *path)
 {
     int fd = openu(argv[0]);
@@ -207,7 +228,10 @@ static int run_program(char *argv[], const char *path)
     return status;
 }
 
-// Run one command that is not a built-in and return its exit status.
+/// @brief Run one command that is not a built-in.
+/// @param[in,out] argv The command's words, NULL-terminated; a redirect is
+///        taken out.
+/// @return Its exit status.
 static int run_command(char *argv[])
 {
     char *path;
@@ -221,6 +245,8 @@ static int run_command(char *argv[])
     return run_program(argv, path);
 }
 
+/// @brief sh: read and run commands until "exit".
+/// @return The exit status of the last command, like other shells.
 int main(void)
 {
     char buffer[MAX_LINE + 1];

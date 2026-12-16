@@ -1,6 +1,9 @@
 #ifndef _PRINT_H
 #define _PRINT_H
 
+/// @file
+/// @brief Kernel console output: printk and the VGA text screen (print.c).
+
 #include <stddef.h>
 #include <stdint.h>
 
